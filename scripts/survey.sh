@@ -15,6 +15,8 @@ if ! tasks=$("$ORCH_PYTHON" "$HERE/tasks.py" list); then
   exit 1
 fi
 status=$("$ORCH_PYTHON" "$HERE/tasks.py" status 2>/dev/null) || status='{"worktrees":[]}'
+# Keep only what the loop needs: the full list can exceed Windows' 32K command-line limit.
+tasks=$(jq -c '[.[] | select(.status=="active") | {id, assigned_to}]' <<<"$tasks")
 blocks=$(rex block ls -s "$S" --json | jq -c '.blocks[]')
 windows=$(rex window ls -s "$S" --json)
 blockinfo=$(while IFS= read -r b; do
@@ -51,7 +53,7 @@ while IFS= read -r path; do
   fi
   jq -nc --arg name "$name" --arg path "$path" --arg branch "$branch" --argjson dirty "$dirty" \
      --argjson kw "$kw" --argjson tasks "$tasks" --argjson tab "$tab" '
-    [$tasks[] | select(.status=="active" and .assigned_to==$name) | .id] as $active |
+    [$tasks[] | select(.assigned_to==$name) | .id] as $active |
     {name:$name, path:$path, branch:$branch, dirty:$dirty,
      worker_state:$kw.state, foreign_agent:($kw.agent=="present"),
      active_tasks:$active, tab:$tab,
