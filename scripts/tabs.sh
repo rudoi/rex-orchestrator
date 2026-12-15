@@ -167,7 +167,7 @@ while true; do
     # keeps the previous provider so a swap logs once, when the new agent appears.
     # The file also carries "<model> <effort>" as last seen ("-" = unknown). A model event is
     # logged when either changes to a known value; unknown values keep the last known ones.
-    lid= lstage= lprov= lmodel= leffort=; read -r lid lstage lprov lmodel leffort < "$LAST/$wt.ledger" 2>/dev/null
+    lid= lstage= lprov= lmodel= leffort=; read -r lid lstage lprov lmodel leffort 2>/dev/null < "$LAST/$wt.ledger"
     read -r model effort <<<"$(model_of "$blk" "$prov")"
     if [ "$prov" = none ]; then
       prov=${lprov:-none}
