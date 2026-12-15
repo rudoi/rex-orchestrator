@@ -17,6 +17,7 @@ A worktree's block is the "### " block whose heading names it as owner: "### wor
 If none matches, a block whose body has a line "worktree: <wt>" is used. Otherwise a new block is appended.
 """
 import os
+import portable
 import config
 import re
 import sys
@@ -219,7 +220,7 @@ def main(argv):
         fd, tmp = tempfile.mkstemp(dir=state, prefix=".STATE.", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(out)
-        os.replace(tmp, path)
+        portable.replace(tmp, path)
     else:
         print("no change")
     if len(lines) - (lines[-1] == "") > MAX_LINES:
@@ -228,6 +229,5 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    import portable
     portable.utf8_stdio()
     sys.exit(main(sys.argv[1:]))

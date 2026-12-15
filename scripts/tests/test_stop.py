@@ -262,3 +262,38 @@ def test_cli_writes_board_record_and_never_crashes(repo, tmp_path):
     bad = subprocess.run([sys.executable, os.path.join(SCRIPTS, "stop.py"), "read", "/nonexistent", "x"],
                          input="", capture_output=True, text=True, encoding="utf-8", env=env)
     assert bad.returncode == 0 and bad.stdout.startswith("stop=unknown(")
+
+
+def test_locked_stop_file_reads_as_missing(repo, monkeypatch):
+    put(repo, "1", rec(head(repo)))
+
+    def locked(path, **kw):
+        raise PermissionError(13, "sharing violation")
+    monkeypatch.setattr(S.portable, "read_text", locked)
+    r = S.read(str(repo), 1, pol=POL, lookup=CODE)
+    assert S.fragment(r) == "stop=unknown(missing)"
+
+
+def test_board_record_write_failure_is_quiet(tmp_path, monkeypatch):
+    out = tmp_path / "wt.stop"
+    out.write_text("old", encoding="utf-8")
+
+    def held(src, dst, **kw):
+        raise PermissionError(13, "board.py has it open")
+    monkeypatch.setattr(S.portable, "replace", held)
+    S.write_out(str(out), {"status": "unknown"})
+    assert out.read_text(encoding="utf-8") == "old" and not (tmp_path / "wt.stop.tmp").exists()
+
+
+@pytest.mark.skipif(not S.portable.WINDOWS, reason="only Windows refuses to replace an open file")
+def test_cli_reports_the_stop_while_the_board_holds_its_record(repo, tmp_path):
+    put(repo, "1", rec(head(repo)))
+    out = tmp_path / "wt.stop"
+    out.write_text("old", encoding="utf-8")
+    env = {**os.environ, "ROUTE_NO_TASKS": "1", "ORCH_STATE": str(tmp_path)}
+    (tmp_path / "route_cache.json").write_text(json.dumps({"1": {"tags": ["project", "bug"], "title": "fix"}}), encoding="utf-8")
+    with open(out, encoding="utf-8"):  # board.py mid-read for longer than the retries
+        p = subprocess.run([sys.executable, os.path.join(SCRIPTS, "stop.py"), "read", str(repo), "1", "--out", str(out)],
+                           input="", capture_output=True, text=True, encoding="utf-8", env=env)
+    assert p.returncode == 0 and p.stdout.startswith("stop=gate needs=orchestrator was=user"), p.stdout
+    assert out.read_text(encoding="utf-8") == "old" and not (tmp_path / "wt.stop.tmp").exists()

@@ -7,6 +7,9 @@
                         (python -> this interpreter, bash/sh -> Git Bash).
     bash()              path of a bash that runs the kit's scripts (Git Bash on Windows, never WSL).
     processes(pattern)  ["<pid> <command line>", ...] for processes whose command line matches.
+    replace(src, dst)   os.replace that retries briefly while another process has dst open
+                        (Windows refuses to replace an open file; POSIX never does).
+    read_text(path)     a UTF-8 read that retries briefly on a Windows sharing violation.
 
 CLI: portable.py procs PATTERN   prints matching processes (like pgrep -fl); exit 1 if none.
 """
@@ -31,6 +34,34 @@ def utf8_stdio():
             stream.reconfigure(encoding="utf-8", errors="replace")
         else:
             stream.reconfigure(encoding="utf-8", errors="backslashreplace", newline="\n")
+
+
+RETRIES = 10     # x RETRY_SECS: how long to wait out another process holding a file
+RETRY_SECS = 0.05
+
+
+def _retry(fn, tries, delay):
+    for i in range(tries):
+        try:
+            return fn()
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(delay)
+
+
+def replace(src, dst, tries=RETRIES, delay=RETRY_SECS):
+    """os.replace(src, dst), retried while dst is open elsewhere. Raises PermissionError
+    if it never frees; src is left in place for the caller to clean up."""
+    return _retry(lambda: os.replace(src, dst), tries, delay)
+
+
+def read_text(path, tries=RETRIES, delay=RETRY_SECS):
+    """The file's text as UTF-8, retried while it is locked or being replaced."""
+    def read():
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    return _retry(read, tries, delay)
 
 
 def _which(name):

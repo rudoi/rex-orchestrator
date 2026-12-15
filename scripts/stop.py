@@ -26,6 +26,7 @@ import config
 import glob
 import json
 import os
+import portable
 import re
 import subprocess
 import sys
@@ -193,22 +194,19 @@ def clean(s, n):
 
 def read(worktree, task, state_file=None, pane=None, pol=None, lookup=None):
     if pol is None:
-        with open(config.load(worktree).routing_policy, encoding="utf-8") as f:
-            pol = json.load(f)
+        pol = json.loads(portable.read_text(config.load(worktree).routing_policy))
     out = {"status": "unknown", "task": int(task), "path": None}
     path, why = find(worktree, task, state_file)
     state = None
     if state_file:
         try:
-            with open(state_file, encoding="utf-8") as f:
-                state = json.load(f)
+            state = json.loads(portable.read_text(state_file))
         except (OSError, json.JSONDecodeError):
             state = None
     if path:
         out["path"] = path
         try:
-            with open(path, encoding="utf-8") as f:
-                rec = json.load(f)
+            rec = json.loads(portable.read_text(path))
             # Workers may name the operator; everything after this line says "user".
             if isinstance(rec, dict) and config.load(worktree).is_operator(rec.get("needs")):
                 rec["needs"] = "user"
@@ -218,6 +216,8 @@ def read(worktree, task, state_file=None, pane=None, pol=None, lookup=None):
             else:
                 old = stale(rec, worktree, state)
                 why = f"stale: {old}" if old else None
+        except PermissionError:
+            why = "missing"  # still locked after retries (Windows: being written or replaced)
         except (OSError, json.JSONDecodeError) as e:
             why = f"invalid: {e.__class__.__name__}"
         if not why:
@@ -245,6 +245,21 @@ def fragment(r):
     return frag
 
 
+def write_out(out, r):
+    """The record for the board. Best effort: on Windows board.py may hold the file open past
+    the retries, and then the board keeps the previous record until the next pass."""
+    tmp = out + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            json.dump(r, f, ensure_ascii=False)
+        portable.replace(tmp, out)
+    except PermissionError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def main(argv):
     if argv in (["-h"], ["--help"]):
         print(__doc__)
@@ -265,19 +280,18 @@ def main(argv):
     pane = None if sys.stdin.isatty() else sys.stdin.read()
     r = read(argv[1], argv[2], opt.get("state") or None, pane)
     if opt.get("out"):
-        tmp = opt["out"] + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            json.dump(r, f, ensure_ascii=False)
-        os.replace(tmp, opt["out"])
+        write_out(opt["out"], r)
     print(json.dumps(r, ensure_ascii=False) if opt.get("json") else fragment(r))
     return 0
 
 
 if __name__ == "__main__":
-    import portable
     portable.utf8_stdio()
     try:
         sys.exit(main(sys.argv[1:]))
+    except PermissionError:  # a file locked past the retries reads as not there yet
+        print("stop=unknown(missing)")
+        sys.exit(0)
     except Exception as e:  # noqa: BLE001 - the poller must never die on a bad stop
         print(f"stop=unknown(reader error: {e.__class__.__name__})")
         sys.exit(0)
