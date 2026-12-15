@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import config
+import portable
 
 OPERATIONS = ("list", "show", "claim", "update", "done", "block", "new", "status")
 USAGE = """Usage: tasks.py [--repo CHECKOUT] OPERATION [ARG ...]
@@ -33,18 +34,21 @@ def run(operation, *args, cwd=None, capture=False):
     adapter = settings.data.get("task_backend", ["keitora"])
     if not isinstance(adapter, list) or not adapter or not all(isinstance(a, str) and a for a in adapter):
         raise ValueError("task_backend must be a nonempty array of command arguments")
-    if adapter == ["keitora"]:
-        command = ["keitora", *([] if operation == "status" else ["task"]), operation, *args, "--json"]
+    executable, *prefix = adapter
+    if "/" in executable or os.sep in executable:
+        executable = str(settings.resolve(executable))
+    # The default backend, also when configured as a path to the binary (keitora.exe on Windows).
+    keitora = not prefix and Path(executable).stem.lower() == "keitora"
+    if keitora:
+        command = [executable, *([] if operation == "status" else ["task"]), operation, *args, "--json"]
     else:
-        executable, *prefix = adapter
-        if "/" in executable:
-            executable = str(settings.resolve(executable))
         command = [executable, *prefix, operation, *args]
-    normalize_status = adapter == ["keitora"] and operation == "status"
+    normalize_status = keitora and operation == "status"
     result = subprocess.run(
-        command, cwd=cwd or os.environ.get("ORCH_REPO") or settings.repo,
+        portable.command(command), cwd=cwd or os.environ.get("ORCH_REPO") or settings.repo,
         stdout=subprocess.PIPE if capture or normalize_status else None,
-        stderr=subprocess.PIPE if capture else None, text=True, timeout=15, check=True,
+        stderr=subprocess.PIPE if capture else None, text=True, encoding="utf-8", errors="replace",
+        timeout=15, check=True,
     )
     if normalize_status:
         result.stdout = keitora_status(result.stdout)
@@ -83,4 +87,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     sys.exit(main(sys.argv[1:]))
