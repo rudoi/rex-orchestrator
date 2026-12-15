@@ -34,7 +34,7 @@ def arg(name, default=None):
 
 def sh(cmd, cwd=None):
     try:
-        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=60).stdout
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60).stdout
     except Exception:
         return ""
 
@@ -131,7 +131,7 @@ def filed(since, repo):
 
 def needs(state_dir):
     try:
-        txt = open(os.path.join(state_dir, "STATE.md")).read()
+        txt = open(os.path.join(state_dir, "STATE.md"), encoding="utf-8").read()
     except OSError:
         return []
     m = re.search(r"## Needs you\n(.*?)\n## ", txt, re.S)
@@ -192,8 +192,10 @@ def main():
     secs = build(since, state, repo)
     sys.stdout.write(to_md(secs))
     if arg("--out"):
-        open(arg("--out"), "w").write(to_html(secs, f"Orchestrator report since {since:%b %d}"))
+        open(arg("--out"), "w", encoding="utf-8", newline="").write(to_html(secs, f"Orchestrator report since {since:%b %d}"))
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     main()

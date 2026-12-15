@@ -185,7 +185,7 @@ def main(argv):
     if not os.path.exists(path):
         warn(f"{path} missing")
         return 1
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         text = f.read()
     lines = text.split("\n")  # a trailing newline stays as a final "" so the file round-trips
     cmd, a = argv[0], argv[1:]
@@ -215,7 +215,7 @@ def main(argv):
         if not out.endswith("\n"):
             out += "\n"
         fd, tmp = tempfile.mkstemp(dir=state, prefix=".STATE.", suffix=".tmp")
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(out)
         os.replace(tmp, path)
     else:
@@ -226,4 +226,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     sys.exit(main(sys.argv[1:]))

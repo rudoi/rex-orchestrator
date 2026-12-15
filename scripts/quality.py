@@ -83,4 +83,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     main()

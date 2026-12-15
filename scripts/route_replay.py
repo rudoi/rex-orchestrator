@@ -147,4 +147,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     sys.exit(main(sys.argv[1:]))
