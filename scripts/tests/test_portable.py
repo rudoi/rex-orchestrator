@@ -98,3 +98,44 @@ def test_windows_focuser_runs_through_powershell():
     result = subprocess.run([BASH, str(SCRIPTS / "focuser.sh"), "no-such-process-for-test", "1"],
                             capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert result.returncode == 0, result.stderr
+
+
+# ------------------------------------------------------------- replace / read_text under Windows file locks
+
+def test_replace_waits_for_a_reader_to_let_go(tmp_path):
+    import threading
+    dst, src = tmp_path / "wt.stop", tmp_path / "wt.stop.tmp"
+    dst.write_text("old", encoding="utf-8")
+    src.write_text("new", encoding="utf-8")
+    held = open(dst, encoding="utf-8")  # on Windows this blocks os.replace until closed
+    threading.Timer(0.15, held.close).start()
+    portable.replace(src, dst)
+    assert dst.read_text(encoding="utf-8") == "new" and not src.exists()
+
+
+@pytest.mark.skipif(not portable.WINDOWS, reason="only Windows refuses to replace an open file")
+def test_replace_gives_up_with_permission_error_and_leaves_src(tmp_path):
+    dst, src = tmp_path / "wt.stop", tmp_path / "wt.stop.tmp"
+    dst.write_text("old", encoding="utf-8")
+    src.write_text("new", encoding="utf-8")
+    with open(dst, encoding="utf-8"):
+        with pytest.raises(PermissionError):
+            portable.replace(src, dst, tries=3, delay=0.01)
+    assert src.exists() and dst.read_text(encoding="utf-8") == "old"
+
+
+def test_read_text_retries_sharing_violations(tmp_path, monkeypatch):
+    f = tmp_path / "STOP.json"
+    f.write_text("{}", encoding="utf-8")
+    fails = iter([True, True])
+
+    def flaky(*a, **kw):
+        if next(fails, False):
+            raise PermissionError(13, "sharing violation")
+        return open(*a, **kw)
+    monkeypatch.setattr(portable, "open", flaky, raising=False)
+    assert portable.read_text(f, delay=0) == "{}"
+    monkeypatch.setattr(portable, "open", lambda *a, **kw: (_ for _ in ()).throw(PermissionError(13, "x")),
+                        raising=False)
+    with pytest.raises(PermissionError):
+        portable.read_text(f, tries=2, delay=0)

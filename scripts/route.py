@@ -30,6 +30,7 @@ Env: ORCH_STATE (state dir), ROUTE_POLICY (policy path), ROUTE_NO_TASKS=1 (skip 
 """
 import json
 import os
+import portable
 import re
 import config
 import tasks
@@ -166,7 +167,7 @@ class TagLookup:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8", newline="") as f:
                 json.dump(self.cache, f, indent=0, sort_keys=True)
-            os.replace(tmp, self.path)
+            portable.replace(tmp, self.path)
             self.dirty = False
 
 
@@ -717,7 +718,6 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    import portable
     portable.utf8_stdio()
     if len(sys.argv) > 1 and sys.argv[1] == "shadow" and "--quiet" in sys.argv:
         # background hook from ledger.py: never raise into the dispatch, log failures instead
