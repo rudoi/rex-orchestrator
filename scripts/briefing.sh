@@ -35,7 +35,8 @@ if [ -n "$pollers" ]; then
   echo "$pollers" | cap 400
   echo "If you did not start it in this session, another orchestrator may be on duty: stop and ask the user. If it is yours from before a /clear, leave it running."
 elif [ "$live" -gt 0 ]; then
-  echo "No poller is running and $live assignment(s) are live. Arm the monitor now: scripts/tabs.sh <S> $STATE_DIR/assign.txt 2>&1 | scripts/watch_filter.py $STATE_DIR (playbooks/dispatch.md, Setup step 4)."
+  run_py=; [ -z "$ORCH_WINDOWS" ] || run_py="scripts/py "   # python3 is the Store stub on Windows
+  echo "No poller is running and $live assignment(s) are live. Arm the monitor now: scripts/tabs.sh <S> $STATE_DIR/assign.txt 2>&1 | ${run_py}scripts/watch_filter.py $STATE_DIR (playbooks/dispatch.md, Setup step 4)."
 else
   echo "No poller and no live assignments."
 fi

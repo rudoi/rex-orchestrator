@@ -1,0 +1,5 @@
+#!/bin/bash
+# Run one of the kit's Python scripts with a working Python 3: scripts/py scripts/tasks.py list
+# Needed on Windows, where the scripts' python3 shebang finds the Microsoft Store stub.
+. "$(dirname "$0")/portable.sh"
+exec "$ORCH_PYTHON" "$@"
