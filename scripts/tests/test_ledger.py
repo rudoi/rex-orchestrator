@@ -37,7 +37,7 @@ def test_report_reopened_column(tmp_path, monkeypatch, capsys):
         st(1, "review_gate", "implementing", "codex", "2000-01-12T10:40:00Z"),
         st(1, "implementing", "none", "codex", "2000-01-12T11:00:00Z"),
         st(1, "none", "plan", "codex", "2000-01-12T12:00:00Z"),
-        st(1, "plan", "none", "codex", "2000-01-12T12:30:00Z")]))
+        st(1, "plan", "none", "codex", "2000-01-12T12:30:00Z")]), encoding="utf-8")
     monkeypatch.setattr(L, "LEDGER", str(led))
     L.report([])
     out = capsys.readouterr().out.splitlines()

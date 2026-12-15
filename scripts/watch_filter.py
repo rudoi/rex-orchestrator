@@ -23,9 +23,10 @@ Identical consecutive wake lines for the same tab are printed once.
 """
 import os
 import config
+import queue
 import re
-import select
 import sys
+import threading
 import time
 
 IDLE_SECS = 600
@@ -189,7 +190,7 @@ def main():
     state = sys.argv[1] if len(sys.argv) > 1 else str(config.load().state_dir)
     last = os.path.join(state, ".tabs_last")
     os.makedirs(last, exist_ok=True)
-    log = open(os.path.join(last, "ticks.log"), "a", buffering=1)
+    log = open(os.path.join(last, "ticks.log"), "a", buffering=1, encoding="utf-8", newline="")
     f = Filter()
     f.seed_from(last, assign=os.path.join(state, "assign.txt"))
 
@@ -202,23 +203,35 @@ def main():
             sys.stdout.flush()
             log.write(f"{stamp()} WAKE {ln}\n")
 
-    fd = sys.stdin.fileno()
-    buf = b""
+    # A reader thread instead of select() on stdin, which Windows only supports for sockets.
+    lines = queue.Queue()
+
+    def reader():
+        for raw in iter(sys.stdin.buffer.readline, b""):
+            lines.put(raw)
+        lines.put(None)
+
+    threading.Thread(target=reader, daemon=True).start()
     eof = False
     while not eof:
-        r, _, _ = select.select([fd], [], [], 5)
-        if r:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                eof = True
-            buf += chunk
-        while b"\n" in buf or (eof and buf):
-            raw, _, buf = buf.partition(b"\n")
-            line = raw.decode("utf-8", "replace")
+        try:
+            raw = lines.get(timeout=5)
+        except queue.Empty:
+            raw = b""
+        while raw is not None and raw:
+            line = raw.rstrip(b"\n").rstrip(b"\r").decode("utf-8", "replace")
             log.write(f"{stamp()} {line}\n")
             out(f.feed(line))
+            try:
+                raw = lines.get_nowait()
+            except queue.Empty:
+                raw = b""
+        if raw is None:
+            eof = True
         out(f.tick())
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     main()

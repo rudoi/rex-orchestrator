@@ -1,2 +1,4 @@
 #!/bin/bash
-exec python3 "$(dirname "$0")/ledger.py" "$@"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+. "$HERE/portable.sh"
+exec "$ORCH_PYTHON" "$HERE/ledger.py" "$@"

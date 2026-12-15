@@ -44,18 +44,18 @@ Design batch answered.
 
 @pytest.fixture
 def sd(tmp_path):
-    (tmp_path / "STATE.md").write_text(SAMPLE)
+    (tmp_path / "STATE.md").write_text(SAMPLE, encoding="utf-8")
     return tmp_path
 
 
 def run(sd, *a):
-    p = subprocess.run([sys.executable, STATE_PY, "--state", str(sd), *a], capture_output=True, text=True)
+    p = subprocess.run([sys.executable, STATE_PY, "--state", str(sd), *a], capture_output=True, text=True, encoding="utf-8")
     assert p.returncode == 0, p.stderr
     return p
 
 
 def text(sd):
-    return (sd / "STATE.md").read_text()
+    return (sd / "STATE.md").read_text(encoding="utf-8")
 
 
 def test_needs_add_idempotent(sd):
@@ -146,7 +146,7 @@ def test_show(sd):
 
 
 def test_warns_over_150_lines(sd):
-    (sd / "STATE.md").write_text(SAMPLE + "\n".join(f"line {i}" for i in range(160)) + "\n")
+    (sd / "STATE.md").write_text(SAMPLE + "\n".join(f"line {i}" for i in range(160)) + "\n", encoding="utf-8")
     p = run(sd, "needs-add", "x")
     assert "over 150" in p.stderr
 

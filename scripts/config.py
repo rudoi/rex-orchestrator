@@ -16,7 +16,7 @@ DEFAULT_PROVIDERS = {driver: driver for driver in DRIVERS}
 
 def git_path(repo, *args):
     result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                            text=True, check=False)
+                            text=True, encoding="utf-8", check=False)
     return Path(result.stdout.strip()) if result.returncode == 0 else None
 
 
@@ -79,7 +79,7 @@ class Config:
         if paths is None:
             result = subprocess.run(
                 ["git", "-C", str(self.repo), "worktree", "list", "--porcelain", "-z"],
-                capture_output=True, text=True, check=False,
+                capture_output=True, text=True, encoding="utf-8", check=False,
             )
             paths = [field.removeprefix("worktree ") for field in result.stdout.split("\0")
                      if field.startswith("worktree ")]
@@ -99,7 +99,7 @@ def load(repo=None):
         root = common.parent
     explicit = os.environ.get("ORCH_CONFIG")
     path = Path(explicit).expanduser().resolve() if explicit else root / CONFIG_NAME
-    data = json.loads(path.read_text()) if explicit or path.is_file() else {}
+    data = json.loads(path.read_text(encoding="utf-8")) if explicit or path.is_file() else {}
     if not isinstance(data, dict):
         raise ValueError("configuration must be a JSON object")
     return Config(root, path, common, data)
@@ -123,14 +123,14 @@ def main():
             value = getattr(settings, args.key)
         if isinstance(value, dict):
             value = json.dumps(value)
-        if isinstance(value, list):
-            for item in value:
-                print(item)
-        else:
-            print(value)
+        # Forward slashes: the shell scripts split paths on "/" (C:/x works on Windows too).
+        for item in value if isinstance(value, list) else [value]:
+            print(item.as_posix() if isinstance(item, Path) else item)
     except (OSError, ValueError) as exc:
         parser.exit(2, f"config: {exc}\n")
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     main()

@@ -113,7 +113,7 @@ def find(worktree, task, state_file=None):
 # ------------------------------------------------------------- staleness
 
 def git(worktree, *args):
-    r = subprocess.run(["git", "-C", worktree, "--no-optional-locks", *args], capture_output=True, text=True, timeout=10)
+    r = subprocess.run(["git", "-C", worktree, "--no-optional-locks", *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
     return r.returncode, r.stdout.strip()
 
 
@@ -192,21 +192,21 @@ def clean(s, n):
 
 def read(worktree, task, state_file=None, pane=None, pol=None, lookup=None):
     if pol is None:
-        with open(config.load(worktree).routing_policy) as f:
+        with open(config.load(worktree).routing_policy, encoding="utf-8") as f:
             pol = json.load(f)
     out = {"status": "unknown", "task": int(task), "path": None}
     path, why = find(worktree, task, state_file)
     state = None
     if state_file:
         try:
-            with open(state_file) as f:
+            with open(state_file, encoding="utf-8") as f:
                 state = json.load(f)
         except (OSError, json.JSONDecodeError):
             state = None
     if path:
         out["path"] = path
         try:
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 rec = json.load(f)
             bad = validate(rec)
             if bad:
@@ -262,7 +262,7 @@ def main(argv):
     r = read(argv[1], argv[2], opt.get("state") or None, pane)
     if opt.get("out"):
         tmp = opt["out"] + ".tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
             json.dump(r, f, ensure_ascii=False)
         os.replace(tmp, opt["out"])
     print(json.dumps(r, ensure_ascii=False) if opt.get("json") else fragment(r))
@@ -270,6 +270,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     try:
         sys.exit(main(sys.argv[1:]))
     except Exception as e:  # noqa: BLE001 - the poller must never die on a bad stop

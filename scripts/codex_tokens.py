@@ -15,7 +15,7 @@ def counts(paths):
     seen = set()
     for path in paths:
         task, worktree, latest = None, None, {}
-        with path.open() as source:
+        with path.open(encoding="utf-8") as source:
             for line in source:
                 try:
                     event = json.loads(line)
@@ -64,9 +64,11 @@ def main():
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--rates", type=Path, help="JSON mapping model IDs to input, cached_input, and output USD rates per million tokens")
     args = parser.parse_args()
-    rates = json.loads(args.rates.read_text()) if args.rates else {}
+    rates = json.loads(args.rates.read_text(encoding="utf-8")) if args.rates else {}
     print(json.dumps(report(counts(args.logs), rates), indent=2))
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     main()

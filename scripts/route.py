@@ -70,7 +70,7 @@ def load_events(path):
     out = []
     if not os.path.exists(path):
         return out
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -95,7 +95,7 @@ class PolicyError(Exception):
 def load_policy(path=None):
     settings = config.load()
     policy_path = path or settings.routing_policy
-    with open(policy_path) as f:
+    with open(policy_path, encoding="utf-8") as f:
         pol = json.load(f)
     if os.path.abspath(policy_path) == POLICY_PATH:
         aliases = {driver: name for name, driver in settings.providers.items() if driver in config.DRIVERS}
@@ -137,7 +137,7 @@ class TagLookup:
         self.path = cache_path or os.path.join(state_dir(), "route_cache.json")
         self.use = use_tasks if use_tasks is not None else os.environ.get("ROUTE_NO_TASKS") != "1"
         try:
-            with open(self.path) as f:
+            with open(self.path, encoding="utf-8") as f:
                 self.cache = json.load(f)
         except (OSError, json.JSONDecodeError):
             self.cache = {}
@@ -162,7 +162,7 @@ class TagLookup:
         if self.dirty:
             os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
             tmp = self.path + ".tmp"
-            with open(tmp, "w") as f:
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
                 json.dump(self.cache, f, indent=0, sort_keys=True)
             os.replace(tmp, self.path)
             self.dirty = False
@@ -644,7 +644,7 @@ def shadow(task, stage, real, kv, opt, pol, lookup):
           "bucket": r["bucket"], "tags": tags, "policy_version": r["policy_version"],
           "policy_ids": r["policy_ids"], "reason": r["reason"],
           "ts": iso(datetime.now(timezone.utc))}
-    with open(opt.get("ledger") or ledger_path(), "a") as f:
+    with open(opt.get("ledger") or ledger_path(), "a", encoding="utf-8", newline="") as f:
         f.write(json.dumps(ev, ensure_ascii=False) + "\n")
     return ev
 
@@ -684,12 +684,14 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     if len(sys.argv) > 1 and sys.argv[1] == "shadow" and "--quiet" in sys.argv:
         # background hook from ledger.py: never raise into the dispatch, log failures instead
         try:
             sys.exit(main(sys.argv[1:]))
         except Exception as exc:  # noqa: BLE001
-            with open(os.path.join(state_dir(), "route_shadow.err"), "a") as f:
+            with open(os.path.join(state_dir(), "route_shadow.err"), "a", encoding="utf-8", newline="") as f:
                 f.write(f"{iso(datetime.now(timezone.utc))} {' '.join(sys.argv[1:])}: {exc!r}\n")
             sys.exit(0)
     sys.exit(main(sys.argv[1:]))

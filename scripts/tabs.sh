@@ -16,16 +16,20 @@
 case "${1:-}" in -h|--help) echo 'Usage: tabs.sh <rex-session> <assignments-file>'; exit ;; esac
 S="${1:?usage: tabs.sh <rex-session-id> <assignments-file>}"
 ASSIGN="${2:?usage: tabs.sh <rex-session-id> <assignments-file>}"
+ASSIGN=${ASSIGN//\\//}   # C:\x\assign.txt -> C:/x/assign.txt
 LAST="$(dirname "$ASSIGN")/.tabs_last"; mkdir -p "$LAST"
 LEDGER="$(dirname "$ASSIGN")/ledger.jsonl"
 HERE="$(cd "$(dirname "$0")" && pwd)"
-PROVIDERS=$(python3 "$HERE/config.py" providers) || exit
+. "$HERE/portable.sh"
+PROVIDERS=$("$ORCH_PYTHON" "$HERE/config.py" providers) || exit
 
 # Which agent runs in the pane: claude | codex | agy | none (a bare shell).
 provider_of() {
   local p
   p=$(rex block call -s "$S" -b "$1" process 2>/dev/null | jq -r '.foreground.argv0 // .child.argv0 // ""')
-  case "$(basename "${p:-}")" in claude) echo claude ;; codex) echo codex ;; agy|antigravity*) echo agy ;; *) echo none ;; esac
+  # Windows reports a full path with backslashes and an extension: C:\...\claude.exe
+  p=${p##*[/\\]}; p=${p%.[Ee][Xx][Ee]}
+  case "$p" in claude) echo claude ;; codex|codex-*) echo codex ;; agy|antigravity*) echo agy ;; *) echo none ;; esac
 }
 
 # Model and effort as the pane footer shows them, "model effort" (either may be "-").
@@ -88,10 +92,11 @@ find_state() {
 
 while true; do
   # Query the task backend from an assigned worktree for repository-scoped status.
-  wt0=$(awk '$1=="wf"||$1=="task"{print $2; exit}' "$ASSIGN")
-  status=$(python3 "$HERE/tasks.py" --repo "${wt0:-.}" status 2>/dev/null) || status='{"worktrees":[]}'
+  wt0=$(tr -d '\r' < "$ASSIGN" | awk '$1=="wf"||$1=="task"{print $2; exit}')
+  status=$("$ORCH_PYTHON" "$HERE/tasks.py" --repo "${wt0:-.}" status 2>/dev/null) || status='{"worktrees":[]}'
   while read -r mode dir id win blk desc; do
     case "$mode" in wf|task) ;; *) continue ;; esac
+    dir=${dir//\\//}
     wt=$(basename "$dir")
     prog=""
     sf=""
@@ -140,7 +145,7 @@ while true; do
     stopfrag=""
     if [ -n "$flag" ] || [ -f "${sf%/*}/STOP.json" ] ||
         compgen -G "$dir/plans/*-*/STOP.json" >/dev/null; then
-      stopfrag=$(python3 "$HERE/stop.py" read "$dir" "$id" --state "$sf" --out "$LAST/$wt.stop" <<<"$pane")
+      stopfrag=$("$ORCH_PYTHON" "$HERE/stop.py" read "$dir" "$id" --state "$sf" --out "$LAST/$wt.stop" <<<"$pane")
     fi
     if [ "$mode" = task ] && [[ "$id" =~ ^[1-9][0-9]*$ ]]; then
       result=$(grep -m 1 -E "^RESULT #$id: (done[[:space:]]*$|blocked([[:space:]]|$))" <<<"$pane")
@@ -162,7 +167,7 @@ while true; do
     # keeps the previous provider so a swap logs once, when the new agent appears.
     # The file also carries "<model> <effort>" as last seen ("-" = unknown). A model event is
     # logged when either changes to a known value; unknown values keep the last known ones.
-    lid= lstage= lprov= lmodel= leffort=; read -r lid lstage lprov lmodel leffort < "$LAST/$wt.ledger" 2>/dev/null
+    lid= lstage= lprov= lmodel= leffort=; read -r lid lstage lprov lmodel leffort 2>/dev/null < "$LAST/$wt.ledger"
     read -r model effort <<<"$(model_of "$blk" "$prov")"
     if [ "$prov" = none ]; then
       prov=${lprov:-none}
@@ -192,7 +197,7 @@ while true; do
       echo "CHANGE $title | stage=$stage state=$turn_state${stopfrag:+ $stopfrag}"
     fi
     printf '%s' "$stopfrag" > "$LAST/$wt.stopfrag"
-  done < "$ASSIGN"
+  done < <(tr -d '\r' < "$ASSIGN")   # tolerate CRLF from Windows editors
   [ -n "${TABS_ONCE:-}" ] && break
   sleep 10
 done

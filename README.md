@@ -6,7 +6,7 @@ Run a coding-agent coordinator and a live board side by side in Rex. Workers run
 
 - **Rex** with its server running and the `rex` CLI available in your terminal.
 - **Claude Code** for the default coordinator and workers. **Codex CLI** and **Antigravity CLI** (`agy`) are optional.
-- **Git**, **Bash**, **Python 3.10+**, and **jq**. The launcher and Rex integration were developed on macOS. Running the tests also requires **pytest**. The tests use fake provider and Rex commands.
+- **Git**, **Bash**, **Python 3.10+**, and **jq**. The launcher and Rex integration were developed on macOS and also run on Windows under Git Bash (see [Windows](#windows)). Running the tests also requires **pytest**. The tests use fake provider and Rex commands.
 - **Keitora** is the default task backend. Install its CLI separately and set it up for the repository. Confirm it can read tasks from your checkout with `keitora task list --json`. Any task CLI can be used through a wrapper that implements the [adapter contract](docs/task-adapters.md).
 
 ## Install
@@ -24,7 +24,7 @@ else
 fi
 ```
 
-You can also copy the kit into a new `~/.claude/orchestrator` directory. The launcher works from either installation or directly from the clone. No provider hooks are required.
+You can also copy the kit into a new `~/.claude/orchestrator` directory. The launcher works from either installation or directly from the clone. No provider hooks are required. On Windows, see [Windows](#windows) for the symlink step.
 
 In the project you want to coordinate, copy the example to `.rex-orchestrator.json` at the main checkout root. Update the paths and worker session label. Omit `worktrees` to discover existing Git worktrees. Keep the config private. For a config outside the checkout, export its absolute path as `ORCH_CONFIG` before launching.
 
@@ -48,6 +48,35 @@ cp "$KIT/rex-orchestrator.example.json" .rex-orchestrator.json
 
 Relative paths are resolved against the config file's directory. Set `ORCH_REPO` to select a project from another directory, or `ORCH_STATE` to override its state path. Linked checkouts discover the same config by default.
 
+## Windows
+
+The scripts run under **Git Bash** (Git for Windows) on Windows 10 and 11. Run them from Git Bash or from an agent whose shell tool is Git Bash, as Claude Code's is. Native PowerShell and cmd cannot run them, and the WSL `bash.exe` in System32 cannot see Windows paths.
+
+- **Python:** install Python 3.10+ from python.org with `python` on `PATH`. The kit's shell scripts use the first working interpreter (`python`, then `python3`, on Windows) and skip the Microsoft Store alias. Set `ORCH_PYTHON` to choose an interpreter. Running a helper through its shebang, as in `scripts/tasks.py list`, finds the Store alias for `python3` on most machines. Use `scripts/py scripts/tasks.py list` instead, or put a `python3` on the Git Bash `PATH` that runs your Python.
+- **jq:** install it with `winget install jqlang.jq`. The scripts pass `-b` to it on Windows so its output has no carriage returns.
+- **PowerShell 7** (`pwsh`) is used by `focuser.sh` and to see whether a `tabs.sh` poller is running. Without it the scripts fall back to Windows PowerShell (`powershell.exe`).
+- **Keitora:** when `keitora.exe` is not on `PATH`, set `task_backend` to its full path with forward slashes, as a one-element array. It installs under `%LOCALAPPDATA%\Keitora\bin`. A path to the Keitora binary gets the same arguments as the default backend. Extensionless adapter scripts run through their shebang: Python ones with the kit's interpreter, bash ones with Git Bash.
+- **Paths:** write config paths with forward slashes (`D:/repos/project`). `config.py` prints them that way, and the scripts accept backslashes and CRLF line endings in `assign.txt`.
+- **Line endings:** `.gitattributes` keeps the scripts LF even with `core.autocrlf=true`. A clone made before this file existed needs a fresh checkout of the scripts.
+- **Rex panes run PowerShell.** `orch.sh up` asks Rex which shell the new pane runs and sends a PowerShell launch line when it is `pwsh`. `orch.sh cmd` prints the PowerShell form on Windows. The board pane runs `board.py` directly.
+
+Creating the `~/.claude/orchestrator` symlink with `ln -s` needs Developer Mode or an elevated shell, and Git Bash otherwise copies the directory silently. Choose one of these instead:
+
+```bash
+# A directory junction: no Developer Mode needed, and it follows the clone.
+cmd //c mklink //J "$(cygpath -w ~/.claude/orchestrator)" "$(cygpath -w "$PWD")"
+# Or a copy, which you update by copying again after pulling.
+cp -r "$PWD" ~/.claude/orchestrator
+```
+
+You can also skip the install and point `KIT` at the clone.
+
+Known limits on Windows:
+
+- Codex installed through npm runs as `node.exe`, so Rex reports `node` for its pane. `tabs.sh` and `survey.sh` then cannot tell that the pane runs Codex: the ledger keeps the previous provider, and the Codex pane checks are skipped. A Codex install that runs as `codex.exe` is recognized. Claude Code (`claude.exe`) and Antigravity (`agy.exe`) are recognized.
+- `quota_snapshot.py` reads Antigravity through its CLI on Windows. Its Claude and Codex readers drive temporary Rex tabs and have not been tested on Windows.
+- `focuser.ps1` uses `SetForegroundWindow`. Windows can refuse it while another app holds the foreground, and the window then flashes in the taskbar instead.
+
 ## Quick start
 
 1. Open a Rex session for workers and start an agent in each existing worktree. Set `worker_session` to that session label.
@@ -65,7 +94,7 @@ See the [routing playbook](playbooks/routing.md) and [ledger schema](docs/ledger
 
 ## Local checks
 
-Install pytest in your Python environment, then run from the kit checkout:
+Install pytest in your Python environment, then run from the kit checkout (on Windows, use `python` in place of `python3`):
 
 ```bash
 test -x scripts/tasks.py

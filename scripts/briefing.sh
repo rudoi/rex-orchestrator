@@ -6,9 +6,10 @@
 # codex/agy orchestrators run it by hand: briefing.sh --force
 case "${1:-}" in -h|--help) echo 'Usage: briefing.sh [--force]'; exit ;; esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
-HOME_DIR="$(dirname "$HERE")"
-STATE_DIR="$(python3 "$HERE/config.py" state_dir)" || exit
-RULES="$(python3 "$HERE/config.py" merge_rules)" || exit
+. "$HERE/portable.sh"
+HOME_DIR="$(native_path "$(dirname "$HERE")")"
+STATE_DIR="$("$ORCH_PYTHON" "$HERE/config.py" state_dir)" || exit
+RULES="$("$ORCH_PYTHON" "$HERE/config.py" merge_rules)" || exit
 source_kind=manual
 if [ "${1:-}" != "--force" ]; then
   input=$(cat)
@@ -26,7 +27,7 @@ case "$source_kind" in
 esac
 echo
 
-pollers=$(pgrep -fl 'orchestrator/scripts/tabs.sh|rex-orchestrate/scripts/tabs.sh' 2>/dev/null)
+pollers=$("$ORCH_PYTHON" "$HERE/portable.py" procs 'orchestrator/scripts/tabs.sh|rex-orchestrate/scripts/tabs.sh' 2>/dev/null)
 live=$(grep -cE '^(wf|task) ' "$STATE_DIR/assign.txt" 2>/dev/null); live=${live:-0}
 echo "## Watch"
 if [ -n "$pollers" ]; then
@@ -34,7 +35,8 @@ if [ -n "$pollers" ]; then
   echo "$pollers" | cap 400
   echo "If you did not start it in this session, another orchestrator may be on duty: stop and ask the user. If it is yours from before a /clear, leave it running."
 elif [ "$live" -gt 0 ]; then
-  echo "No poller is running and $live assignment(s) are live. Arm the monitor now: scripts/tabs.sh <S> $STATE_DIR/assign.txt 2>&1 | scripts/watch_filter.py $STATE_DIR (playbooks/dispatch.md, Setup step 4)."
+  run_py=; [ -z "$ORCH_WINDOWS" ] || run_py="scripts/py "   # python3 is the Store stub on Windows
+  echo "No poller is running and $live assignment(s) are live. Arm the monitor now: scripts/tabs.sh <S> $STATE_DIR/assign.txt 2>&1 | ${run_py}scripts/watch_filter.py $STATE_DIR (playbooks/dispatch.md, Setup step 4)."
 else
   echo "No poller and no live assignments."
 fi
@@ -55,7 +57,7 @@ if [ -z "$q" ]; then
   echo "No quota snapshot yet. Take one (playbooks/routing.md, Capacity)."
 else
   "$HOME_DIR/scripts/ledger.sh" report 2>/dev/null | awk '/^Quota/{f=1} /^Dispatches/{f=0} f' | cap 800
-  age_h=$(( ( $(date -u +%s) - $(date -ju -f '%Y-%m-%dT%H:%M:%SZ' "$(jq -r .ts <<<"$q")" +%s) ) / 3600 ))
+  age_h=$(( ( $(date -u +%s) - $(iso_epoch "$(jq -r .ts <<<"$q")") ) / 3600 ))
   [ "$age_h" -ge 12 ] && echo "Snapshot is ${age_h}h old: take a fresh one."
 fi
 echo

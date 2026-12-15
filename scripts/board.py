@@ -20,9 +20,9 @@ Usage: board.py [state-dir] [--once] [--width N]
 """
 import os
 import config
+import portable
 import re
 import shutil
-import subprocess
 import sys
 import time
 import unicodedata
@@ -109,7 +109,7 @@ def wrap(s, w, lines):
 
 def read(path, default=""):
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             return f.read().strip()
     except OSError:
         return default
@@ -135,7 +135,7 @@ def plain(md):
 
 
 def running(pattern):
-    return subprocess.run(["pgrep", "-f", pattern], capture_output=True).returncode == 0
+    return bool(portable.processes(pattern))
 
 
 def assignments(state):
@@ -160,7 +160,7 @@ def assignments(state):
 def read_stop(state, wt, tid):
     """tabs.sh's last read of the worker's STOP.json, or None."""
     try:
-        with open(os.path.join(state, ".tabs_last", wt + ".stop")) as f:
+        with open(os.path.join(state, ".tabs_last", wt + ".stop"), encoding="utf-8") as f:
             r = json.load(f)
     except (OSError, ValueError):
         return None
@@ -372,4 +372,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     main()

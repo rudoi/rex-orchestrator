@@ -18,7 +18,7 @@ def test_md_and_html_render_sections():
 
 
 def test_needs_reads_state_section(tmp_path):
-    (tmp_path / "STATE.md").write_text("## Needs you\n\n- **#1** pick\n\n## Holds\n")
+    (tmp_path / "STATE.md").write_text("## Needs you\n\n- **#1** pick\n\n## Holds\n", encoding="utf-8")
     assert dr.needs(str(tmp_path)) == ["**#1** pick"]
 
 

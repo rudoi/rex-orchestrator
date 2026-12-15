@@ -40,7 +40,7 @@ def ts(s):
 def append(ev):
     os.makedirs(os.path.dirname(os.path.abspath(LEDGER)), exist_ok=True)
     ev["ts"] = now().strftime("%Y-%m-%dT%H:%M:%SZ")
-    with open(LEDGER, "a") as f:
+    with open(LEDGER, "a", encoding="utf-8", newline="") as f:
         f.write(json.dumps(ev, ensure_ascii=False) + "\n")
     print(json.dumps(ev, ensure_ascii=False))
 
@@ -49,7 +49,7 @@ def load(since=None):
     out = []
     if not os.path.exists(LEDGER):
         return out
-    for line in open(LEDGER):
+    for line in open(LEDGER, encoding="utf-8"):
         line = line.strip()
         if not line:
             continue
@@ -282,4 +282,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     main()

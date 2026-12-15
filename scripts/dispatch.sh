@@ -13,9 +13,10 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
-STATE_DIR="$(python3 "$HERE/config.py" state_dir)" || exit
+. "$HERE/portable.sh"
+STATE_DIR="$("$ORCH_PYTHON" "$HERE/config.py" state_dir)" || exit
 export ORCH_STATE="$STATE_DIR"
-export ORCH_REPO="$(python3 "$HERE/config.py" repo)"
+export ORCH_REPO="$("$ORCH_PYTHON" "$HERE/config.py" repo)"
 
 [ $# -ge 6 ] || { usage >&2; exit 2; }
 WT=$1 ID=$2 PROV=$3 MODEL=$4 EFFORT=$5 CTX=$6; shift 6
@@ -29,7 +30,7 @@ while [ $# -gt 0 ]; do
     *) echo "dispatch.sh: unknown option $1" >&2; usage >&2; exit 2 ;;
   esac
 done
-DRIVER=$(python3 "$HERE/config.py" driver "$PROV") || exit 2
+DRIVER=$("$ORCH_PYTHON" "$HERE/config.py" driver "$PROV") || exit 2
 [ "$DRIVER" != manual ] || { echo "dispatch.sh: manual providers have no Rex driver" >&2; exit 2; }
 [[ "$ID" =~ ^[1-9][0-9]*$ ]] || { echo "dispatch.sh: task id must be a number" >&2; exit 2; }
 [[ "$WT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "dispatch.sh: invalid worktree name" >&2; exit 2; }
@@ -41,19 +42,19 @@ if [ "$DRY" = 0 ] && { [ ! -f "$ASSIGN" ] || [ ! -f "$STATE_DIR/STATE.md" ]; }; 
 fi
 
 # Rex worker session
-S="${S:-$(python3 "$HERE/config.py" worker_session)}"
+S="${S:-$("$ORCH_PYTHON" "$HERE/config.py" worker_session)}"
 [ -n "$S" ] || { echo "dispatch.sh: set worker_session or S" >&2; exit 1; }
 
 # Window and block: current assign.txt line first, else <wt>_ids.txt
-LINE=$(awk -v w="$WT" '($1=="wf"||$1=="task") { n=split($2,p,"/"); if (p[n]==w) { print; exit } }' "$ASSIGN" 2>/dev/null)
+LINE=$(awk -v w="$WT" '{ sub(/\r$/, "") } ($1=="wf"||$1=="task") { x=$2; gsub(/\\/,"/",x); n=split(x,p,"/"); if (p[n]==w) { print; exit } }' "$ASSIGN" 2>/dev/null)
 WTPATH=""; WIN=""; BLK=""
-if [ -n "$LINE" ]; then read -r _ WTPATH _ WIN BLK OLDDESC <<<"$LINE"; fi
+if [ -n "$LINE" ]; then read -r _ WTPATH _ WIN BLK OLDDESC <<<"$LINE"; WTPATH=${WTPATH//\\//}; fi
 if [ -f "$STATE_DIR/${WT}_ids.txt" ]; then
-  W2=$(awk 'NR==1 { print $1 }' "$STATE_DIR/${WT}_ids.txt"); B2=$(awk 'NR==1 { print $2 }' "$STATE_DIR/${WT}_ids.txt")
+  W2=$(awk 'NR==1 { sub(/\r$/, ""); print $1 }' "$STATE_DIR/${WT}_ids.txt"); B2=$(awk 'NR==1 { sub(/\r$/, ""); print $2 }' "$STATE_DIR/${WT}_ids.txt")
   WIN=${WIN:-$W2}; BLK=${BLK:-$B2}
 fi
 if [ -z "$WTPATH" ]; then
-  paths=$(python3 "$HERE/config.py" worktrees) || exit
+  paths=$("$ORCH_PYTHON" "$HERE/config.py" worktrees) || exit
   while IFS= read -r candidate; do
     if [ "${candidate##*/}" = "$WT" ]; then WTPATH=$candidate; break; fi
   done <<<"$paths"
@@ -61,7 +62,7 @@ fi
 [ -n "$WTPATH" ] && [ -n "$WIN" ] && [ -n "$BLK" ] || { echo "dispatch.sh: cannot resolve path/window/block for $WT (assign.txt, ${WT}_ids.txt)" >&2; exit 1; }
 if [ -z "$DESC" ]; then
   DESC=${OLDDESC:-}
-  [ -n "$DESC" ] || DESC=$(python3 "$HERE/tasks.py" show "$ID" 2>/dev/null | jq -r '.title // empty' | awk '{print $1,$2,$3}')
+  [ -n "$DESC" ] || DESC=$("$ORCH_PYTHON" "$HERE/tasks.py" show "$ID" 2>/dev/null | jq -r '.title // empty' | awk '{print $1,$2,$3}')
   DESC=${DESC:-task}
 fi
 
@@ -152,11 +153,11 @@ else
   touch "$ASSIGN" || exit
   tmp=$(mktemp "$STATE_DIR/.assign.XXXXXX") || exit
   awk -v w="$WT" -v nl="$NEWLINE" '
-    ($1=="wf"||$1=="task") { n=split($2,p,"/"); if (p[n]==w) { if (!done) print nl; done=1; next } }
+    ($1=="wf"||$1=="task") { x=$2; gsub(/\\/,"/",x); n=split(x,p,"/"); if (p[n]==w) { if (!done) print nl; done=1; next } }
     { print } END { if (!done) print nl }' "$ASSIGN" > "$tmp" && mv "$tmp" "$ASSIGN" || exit
 fi
 REASON="dispatch.sh: $DESC"; [ -n "$TRIAL" ] && REASON="$REASON TRIAL $TRIAL"
 run "$HERE/ledger.sh" dispatch "$ID" "$([ "$MODE" = wf ] && echo plan || echo task)" "$PROV" "model=$MODEL" "effort=$EFFORT" "$REASON" || exit
 BLOCKTEXT="#$ID $DESC: $WT, $PROV $MODEL $EFFORT.${TRIAL:+ Trial $TRIAL.} Dispatched $(date +%F\ %H:%M)."
-run python3 "$HERE/state.py" --state "$STATE_DIR" assign-set "$WT" "$BLOCKTEXT" || exit
+run "$ORCH_PYTHON" "$HERE/state.py" --state "$STATE_DIR" assign-set "$WT" "$BLOCKTEXT" || exit
 echo "dispatched #$ID to $WT ($PROV $MODEL $EFFORT)$([ "$DRY" = 1 ] && echo ' [dry run]')"

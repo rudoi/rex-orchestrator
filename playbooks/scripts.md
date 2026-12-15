@@ -10,6 +10,7 @@
 | `route.sh`, `route_replay.py` | Recommend a stage route or replay earlier choices. |
 | `quota_snapshot.py`, `quota_loop.sh`, `codex_tokens.py` | Read provider usage or summarize explicitly selected session logs. |
 | `quality.py`, `daily_report.py` | Summarize review findings and activity. |
-| `focuser.sh` | Optional screen focus helper on macOS. |
+| `focuser.sh` | Optional screen focus helper on macOS and Windows (`focuser.ps1`). |
+| `py`, `portable.sh`, `portable.py` | Run a Python helper with a working interpreter (`py scripts/tasks.py list`), and the platform setup the other scripts share. |
 
 Run any command with `--help` to see its arguments.

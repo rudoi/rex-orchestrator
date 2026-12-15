@@ -18,6 +18,7 @@ the board never loses a row.
 """
 import json
 import config
+import portable
 import os
 import re
 import subprocess
@@ -30,7 +31,7 @@ LOCAL = datetime.now().astimezone().tzinfo
 
 
 def sh(*args, timeout=30, cwd=None):
-    r = subprocess.run(args, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+    r = subprocess.run(portable.command(args), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd)
     return r.stdout
 
 
@@ -145,7 +146,7 @@ def read_agy():
 def last_quota():
     last = {}
     try:
-        with open(config.load().state_dir / "ledger.jsonl") as f:
+        with open(config.load().state_dir / "ledger.jsonl", encoding="utf-8") as f:
             for line in f:
                 e = json.loads(line)
                 if e.get("ev") == "quota":
@@ -188,7 +189,7 @@ def main():
     if "--dry-run" in sys.argv:
         print(" ".join(args))
     elif args:
-        subprocess.run([str(config.KIT / "scripts/ledger.sh"), "quota", *args], check=True)
+        subprocess.run([sys.executable, str(config.KIT / "scripts/ledger.py"), "quota", *args], check=True)
     for f in failed:
         print(f"quota_snapshot: {f} (kept previous values)", file=sys.stderr)
     if stale:
@@ -197,4 +198,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import portable
+    portable.utf8_stdio()
     sys.exit(main())
