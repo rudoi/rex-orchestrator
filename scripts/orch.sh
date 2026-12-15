@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
+. "$HERE/portable.sh"
+HERE="$(native_path "$HERE")"   # these paths go into commands for other shells and programs
 KIT="$(dirname "$HERE")"
 
 usage() {
@@ -12,41 +14,77 @@ Run from the project checkout, or set ORCH_REPO or pass repo-dir.
 EOF
 }
 
-launch_cmd() {
+# quote_words STYLE WORD...: one command line for a bash pane (STYLE=sh) or a PowerShell pane (ps).
+quote_words() {
+  local style=$1 w; shift
+  for w in "$@"; do
+    if [ "$style" = ps ]; then printf "'%s' " "${w//\'/\'\'}"; else printf '%q ' "$w"; fi
+  done
+}
+
+launch_cmd() {  # $1 driver, $2 quoting style
   local prompt
   prompt="You are the orchestrator. Read $KIT/ROLE.md and follow it on each turn. Run $HERE/briefing.sh --force and act on the briefing."
   case "$1" in
-    claude) printf '%q ' claude --append-system-prompt-file "$KIT/ROLE.md" "$prompt" ;;
-    codex) printf '%q ' codex -s workspace-write -a on-request --add-dir "$STATE_DIR" "$prompt" ;;
-    agy) printf '%q ' agy --add-dir "$STATE_DIR" -i "$prompt" ;;
+    claude) set -- "$2" claude --append-system-prompt-file "$KIT/ROLE.md" "$prompt" ;;
+    codex) set -- "$2" codex -s workspace-write -a on-request --add-dir "$STATE_DIR" "$prompt" ;;
+    agy) set -- "$2" agy --add-dir "$STATE_DIR" -i "$prompt" ;;
     *) printf 'Unknown provider: %s\n' "$1" >&2; return 2 ;;
   esac
+  if [ "$1" = ps ]; then printf '& '; fi
+  quote_words "$@"
+}
+
+# full_cmd STYLE: change to the repo, set the orchestrator environment, start the agent.
+full_cmd() {
+  local cmd
+  cmd=$(launch_cmd "$driver" "$1") || return
+  if [ "$1" = ps ]; then
+    printf "Set-Location -LiteralPath %s; " "$(quote_words ps "$repo")"
+    printf "\$env:ORCH_REPO=%s; \$env:ORCH_STATE=%s; " "$(quote_words ps "$repo")" "$(quote_words ps "$STATE_DIR")"
+    [ -z "${ORCH_CONFIG:-}" ] || printf "\$env:ORCH_CONFIG=%s; " "$(quote_words ps "$ORCH_CONFIG")"
+    printf '%s' "$cmd"
+  else
+    printf 'cd %q && %s%s' "$repo" "$(quote_words sh env "ORCH_REPO=$repo" "ORCH_STATE=$STATE_DIR" ${ORCH_CONFIG:+"ORCH_CONFIG=$ORCH_CONFIG"})" "$cmd"
+  fi
+}
+
+# Shell of a Rex block: ps for PowerShell (the default pane shell on Windows), else sh.
+pane_style() {
+  local shell
+  shell=$(rex block call -s "$1" -b "$2" process 2>/dev/null | jq -r '.child.name // ""')
+  case "$shell" in pwsh*|powershell*) echo ps ;; *) echo sh ;; esac
 }
 
 add_board() {
-  rex split -s "$1" -b "$2" --split=right --ratio 25 --label Board --focus=false --json \
-    -- env ORCH_REPO="$repo" ORCH_STATE="$STATE_DIR" "$HERE/board.sh" "$STATE_DIR" | jq -r '.block_ids[0]'
+  if [ -n "$ORCH_WINDOWS" ]; then
+    # Rex starts the command natively on Windows, where neither env nor a .sh file runs.
+    rex split -s "$1" -b "$2" --split=right --ratio 25 --label Board --focus=false --json \
+      --env "ORCH_REPO=$repo" --env "ORCH_STATE=$STATE_DIR" \
+      -- "$(cygpath -w "$ORCH_PYTHON")" "$HERE/board.py" "$STATE_DIR" | jq -r '.block_ids[0]'
+  else
+    rex split -s "$1" -b "$2" --split=right --ratio 25 --label Board --focus=false --json \
+      -- env ORCH_REPO="$repo" ORCH_STATE="$STATE_DIR" "$HERE/board.sh" "$STATE_DIR" | jq -r '.block_ids[0]'
+  fi
 }
 
 case "${1:-}" in -h|--help|"") usage; exit ;; up|board|cmd) ;; *) usage >&2; exit 2 ;; esac
-repo="$(cd "${3:-${ORCH_REPO:-.}}" && pwd -P)"
+repo="$(native_path "$(cd "${3:-${ORCH_REPO:-.}}" && pwd -P)")"
 git -C "$repo" rev-parse --git-dir >/dev/null
 export ORCH_REPO="$repo"
 if [ -n "${ORCH_CONFIG:-}" ]; then
-  ORCH_CONFIG="$(python3 "$HERE/config.py" path)"
+  ORCH_CONFIG="$("$ORCH_PYTHON" "$HERE/config.py" path)"
   export ORCH_CONFIG
 fi
-STATE_DIR="$(python3 "$HERE/config.py" state_dir)"
+STATE_DIR="$("$ORCH_PYTHON" "$HERE/config.py" state_dir)"
 export ORCH_STATE="$STATE_DIR"
 case "$1" in
   up|cmd)
-    providers=$(python3 "$HERE/config.py" providers)
+    providers=$("$ORCH_PYTHON" "$HERE/config.py" providers)
     prov="${2:-$(jq -r 'to_entries | map(select(.value!="manual"))
       | (map(select(.value=="claude")) | first) // first | .key // empty' <<<"$providers")}"
     [ -n "$prov" ] || { echo "Configure a CLI-backed provider first." >&2; exit 2; }
-    driver=$(python3 "$HERE/config.py" driver "$prov")
-    cmd=$(launch_cmd "$driver")
-    cmd="cd $(printf '%q' "$repo") && $(printf '%q ' env "ORCH_REPO=$repo" "ORCH_STATE=$STATE_DIR" ${ORCH_CONFIG:+"ORCH_CONFIG=$ORCH_CONFIG"})$cmd"
+    driver=$("$ORCH_PYTHON" "$HERE/config.py" driver "$prov")
     ;;
 esac
 case "$1" in
@@ -67,7 +105,7 @@ case "$1" in
       block=$(jq -er '.block_ids[0]' <<<"$created")
     fi
     board=$(add_board "$session" "$block")
-    rex send --submit -s "$session" -b "$block" "$cmd"
+    rex send --submit -s "$session" -b "$block" "$(full_cmd "$(pane_style "$session" "$block")")"
     printf 'Orchestrator window ready. Board pane: %s\n' "$board"
     ;;
   board)
@@ -75,5 +113,6 @@ case "$1" in
     session=$(rex whoami --json | jq -er '.session_id')
     add_board "$session" "$REX_BLOCK"
     ;;
-  cmd) printf '%s\n' "$cmd" ;;
+  cmd)  # for pasting into a pane: PowerShell syntax on Windows, where Rex panes run pwsh
+    full_cmd "$([ -n "$ORCH_WINDOWS" ] && echo ps || echo sh)"; echo ;;
 esac
