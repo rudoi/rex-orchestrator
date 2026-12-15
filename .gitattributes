@@ -1,0 +1,4 @@
+# The scripts run under bash and the templates are copied verbatim, so keep LF everywhere,
+# including Windows checkouts with core.autocrlf=true (CRLF breaks bash: $'\r': command not found).
+* text=auto eol=lf
+*.ps1 text eol=crlf
