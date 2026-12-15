@@ -13,12 +13,12 @@ SCRIPTS = os.path.dirname(HERE)
 sys.path.insert(0, SCRIPTS)
 import stop as S  # noqa: E402
 
-with open(os.path.join(os.path.dirname(SCRIPTS), "policy.json")) as f:
+with open(os.path.join(os.path.dirname(SCRIPTS), "policy.json"), encoding="utf-8") as f:
     POL = json.load(f)
 
 
 def sh(cwd, *args):
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
 
 
 @pytest.fixture
@@ -45,11 +45,11 @@ def rec(commit, **kw):
 def put(wt, task, record, name="Foo", state=None):
     d = wt / "plans" / f"{task}-{name}"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "STOP.json").write_text(json.dumps(record))
+    (d / "STOP.json").write_text(json.dumps(record), encoding="utf-8")
     sf = None
     if state is not None:
         sf = d / "WORKFLOW_STATE.json"
-        sf.write_text(json.dumps(state))
+        sf.write_text(json.dumps(state), encoding="utf-8")
     return d, sf
 
 
@@ -109,7 +109,7 @@ def jq_validator():
 def test_python_validator_matches_canonical_jq(name, jq_validator, tmp_path):
     record = {**BAD_CASES, **GOOD_CASES}[name]
     f = tmp_path / "STOP.json"
-    f.write_text(json.dumps(record))
+    f.write_text(json.dumps(record), encoding="utf-8")
     jq_ok = subprocess.run(["jq", "-esf", str(jq_validator), str(f)], capture_output=True).returncode == 0
     assert jq_ok == (S.validate(record) is None)
 
@@ -130,10 +130,10 @@ def test_find_missing_ambiguous_archive_tmp(repo):
     assert S.find(str(repo), 5) == (None, "missing")
     arch = repo / "plans" / "archive" / "5-Old"
     arch.mkdir(parents=True)
-    (arch / "STOP.json").write_text("{}")
+    (arch / "STOP.json").write_text("{}", encoding="utf-8")
     tmpd = repo / "plans" / "5-New"
     tmpd.mkdir()
-    (tmpd / "STOP.json.tmp").write_text("{}")
+    (tmpd / "STOP.json.tmp").write_text("{}", encoding="utf-8")
     assert S.find(str(repo), 5) == (None, "missing")
     put(repo, "5", rec("0" * 40), name="A")
     put(repo, "5", rec("0" * 40), name="B")
@@ -189,7 +189,7 @@ def test_done_needs_merged_sha_on_origin_main(repo):
 def test_invalid_json_is_unknown(repo):
     d = repo / "plans" / "1-X"
     d.mkdir(parents=True)
-    (d / "STOP.json").write_text("{nope")
+    (d / "STOP.json").write_text("{nope", encoding="utf-8")
     assert S.read(str(repo), 1, pol=POL, lookup=CODE)["why"] == "invalid: JSONDecodeError"
 
 
@@ -254,11 +254,11 @@ def test_cli_writes_board_record_and_never_crashes(repo, tmp_path):
     put(repo, "1", rec(head(repo)))
     out = tmp_path / "wt.stop"
     env = {**os.environ, "ROUTE_NO_TASKS": "1", "ORCH_STATE": str(tmp_path)}
-    (tmp_path / "route_cache.json").write_text(json.dumps({"1": {"tags": ["project", "bug"], "title": "fix"}}))
+    (tmp_path / "route_cache.json").write_text(json.dumps({"1": {"tags": ["project", "bug"], "title": "fix"}}), encoding="utf-8")
     p = subprocess.run([sys.executable, os.path.join(SCRIPTS, "stop.py"), "read", str(repo), "1", "--out", str(out)],
-                       input="", capture_output=True, text=True, env=env)
+                       input="", capture_output=True, text=True, encoding="utf-8", env=env)
     assert p.stdout.startswith("stop=gate needs=orchestrator was=user")
-    assert json.loads(out.read_text())["status"] == "ok"
+    assert json.loads(out.read_text(encoding="utf-8"))["status"] == "ok"
     bad = subprocess.run([sys.executable, os.path.join(SCRIPTS, "stop.py"), "read", "/nonexistent", "x"],
-                         input="", capture_output=True, text=True, env=env)
+                         input="", capture_output=True, text=True, encoding="utf-8", env=env)
     assert bad.returncode == 0 and bad.stdout.startswith("stop=unknown(")

@@ -15,7 +15,7 @@ import config
 
 
 def git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True)
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, encoding="utf-8")
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ import os
 import sys
 
 print(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd()}))
-""")
+""", encoding="utf-8")
     adapter.chmod(0o755)
     (project / config.CONFIG_NAME).write_text(json.dumps({
         "task_backend": ["./adapter", "--custom"],
@@ -46,7 +46,7 @@ print(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd()}))
         "worker_session": "example-workers",
         "worktrees": [".", "../worker"],
         "merge_rules": "project-rules.md",
-    }))
+    }), encoding="utf-8")
     settings = config.load(project)
     assert settings.state_dir == project / "runtime"
     assert settings.worktrees == [project, worker]
@@ -59,7 +59,7 @@ print(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd()}))
     for args in operations:
         result = subprocess.run([sys.executable, str(RUNNER), "--repo", str(worker), *args],
                                 cwd=project, env={**os.environ, "ORCH_REPO": str(project)},
-                                capture_output=True, text=True, check=True)
+                                capture_output=True, text=True, encoding="utf-8", check=True)
         assert json.loads(result.stdout) == {"args": ["--custom", *args], "cwd": str(worker)}
 
 
@@ -71,14 +71,14 @@ if [ "$*" = 'status --json' ]; then
 else
   printf '%s\\n' "$@"
 fi
-""")
+""", encoding="utf-8")
     binary.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{project}:{os.environ['PATH']}")
+    monkeypatch.setenv("PATH", f"{project}{os.pathsep}{os.environ['PATH']}")
     result = subprocess.run([sys.executable, str(RUNNER), "show", "7"], cwd=project,
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, text=True, encoding="utf-8", check=True)
     assert result.stdout.splitlines() == ["task", "show", "7", "--json"]
     result = subprocess.run([sys.executable, str(RUNNER), "status"], cwd=project,
-                            capture_output=True, text=True, check=True)
+                            capture_output=True, text=True, encoding="utf-8", check=True)
     assert json.loads(result.stdout)["worktrees"] == [
         {"name": "fresh", "state": "busy", "agent": "present"},
         {"name": "old", "state": "waiting"},
@@ -98,11 +98,11 @@ def test_defaults_use_common_git_directory(project):
 def test_routing_accepts_renamed_provider_from_config(project):
     (project / config.CONFIG_NAME).write_text(json.dumps({
         "providers": {"reviewer": "claude", "builder": "codex"},
-    }))
+    }), encoding="utf-8")
     result = subprocess.run(
         [sys.executable, str(SCRIPTS / "route.py"), "7", "review_gate",
          "--tags", "bug", "--desc", "Review the parser", "--no-tasks"],
-        cwd=project, capture_output=True, text=True, check=True,
+        cwd=project, capture_output=True, text=True, encoding="utf-8", check=True,
     )
     pick = json.loads(result.stdout.splitlines()[0])
     assert pick["provider"] == "reviewer"

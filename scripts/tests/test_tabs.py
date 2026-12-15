@@ -9,11 +9,16 @@ import os
 import re
 import stat
 import subprocess
+import sys
 
 import pytest
 
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TABS = os.environ.get("TABS_SH", os.path.join(SCRIPTS, "tabs.sh"))
+sys.path.insert(0, SCRIPTS)
+import portable  # noqa: E402
+
+BASH = portable.bash()  # Git Bash on Windows (System32\bash.exe is WSL)
 MONITOR_GREP = re.compile("✋|❓|🔐|⛔|ERROR|error|Error")
 OLD_FORMAT = re.compile(r"^CHANGE (\S+) (\d+) (\S+) (.+?) \| stage=(\S+) state=(\S*)( stop=.*)?$")
 
@@ -35,7 +40,7 @@ fi
 
 
 def git(cwd, *a):
-    return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
 
 
 @pytest.fixture
@@ -44,7 +49,7 @@ def env(tmp_path):
     fake.mkdir()
     for name, body in (("rex", FAKE_REX), ("keitora", FAKE_KEITORA)):
         p = fake / name
-        p.write_text(body)
+        p.write_text(body, encoding="utf-8")
         p.chmod(p.stat().st_mode | stat.S_IEXEC)
     wt = tmp_path / "wt1"
     wt.mkdir()
@@ -52,12 +57,12 @@ def env(tmp_path):
     git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
     plan = wt / "plans" / "21-TraitRing"
     plan.mkdir(parents=True)
-    (plan / "WORKFLOW_STATE.json").write_text(json.dumps({"work_number": "21", "stage": "plan", "branch": "llm/x"}))
+    (plan / "WORKFLOW_STATE.json").write_text(json.dumps({"work_number": "21", "stage": "plan", "branch": "llm/x"}), encoding="utf-8")
     state = tmp_path / "state"
     state.mkdir()
-    (state / "assign.txt").write_text(f"wf {wt} 21 window-test pane-test parser\n")
-    (tmp_path / "kstate").write_text("idle")
-    e = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "FAKE_DIR": str(tmp_path), "TABS_ONCE": "1",
+    (state / "assign.txt").write_text(f"wf {wt} 21 window-test pane-test parser\n", encoding="utf-8")
+    (tmp_path / "kstate").write_text("idle", encoding="utf-8")
+    e = {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(tmp_path), "TABS_ONCE": "1",
          "ORCH_STATE": str(state), "ORCH_REPO": str(wt)}
     return {"tmp": tmp_path, "wt": wt, "plan": plan, "state": state, "env": e}
 
@@ -67,11 +72,11 @@ def stop(env, **kw):
          "options": [{"label": "Approve", "recommended": True}], "needs": "user", "evidence": [],
          "commit": git(env["wt"], "rev-parse", "HEAD"), "pr_url": None}
     r.update(kw)
-    (env["plan"] / "STOP.json").write_text(json.dumps(r))
+    (env["plan"] / "STOP.json").write_text(json.dumps(r), encoding="utf-8")
 
 
 def run(env):
-    p = subprocess.run(["bash", TABS, "sess", str(env["state"] / "assign.txt")], capture_output=True, text=True,
+    p = subprocess.run([BASH, TABS, "sess", str(env["state"] / "assign.txt")], capture_output=True, text=True, encoding="utf-8",
                        env=env["env"], timeout=60)
     assert p.returncode == 0, p.stderr
     return [l for l in p.stdout.splitlines() if l]
@@ -79,7 +84,7 @@ def run(env):
 
 def board_record(env):
     p = env["state"] / ".tabs_last" / "wt1.stop"
-    return json.loads(p.read_text()) if p.exists() else None
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
 
 def test_idle_plan_gate_line(env):
@@ -111,7 +116,7 @@ def test_no_repeat_then_changed_stop_reemits_same_title(env):
 def test_busy_tab_has_no_stop_field_and_clears_board_record(env):
     stop(env)
     run(env)
-    (env["tmp"] / "kstate").write_text("busy")
+    (env["tmp"] / "kstate").write_text("busy", encoding="utf-8")
     (env["plan"] / "STOP.json").unlink()
     lines = run(env)
     assert len(lines) == 1 and "stop=" not in lines[0] and not MONITOR_GREP.search(lines[0])
@@ -120,15 +125,15 @@ def test_busy_tab_has_no_stop_field_and_clears_board_record(env):
 
 
 def test_missing_stop_falls_back_to_pane(env):
-    (env["tmp"] / "pane").write_text("…\nAwaiting user: pick A or B\n› \n")
+    (env["tmp"] / "pane").write_text("…\nAwaiting user: pick A or B\n› \n", encoding="utf-8")
     lines = run(env)
     assert lines[0].endswith('stop=unknown(missing) scrape="Awaiting user: pick A or B"')
 
 
 def test_waiting_and_side_question_flags_still_work(env):
-    (env["tmp"] / "kstate").write_text("waiting")
+    (env["tmp"] / "kstate").write_text("waiting", encoding="utf-8")
     assert "📝🔐" in run(env)[0]
-    (env["tmp"] / "pane").write_text("? 1 question · ⇧← to answer\n")
+    (env["tmp"] / "pane").write_text("? 1 question · ⇧← to answer\n", encoding="utf-8")
     line = run(env)[0]
     assert "📝❓" in line and "stop=unknown(missing)" in line
 
@@ -140,36 +145,49 @@ def test_stale_stop_is_unknown(env):
 
 def test_ledger_still_written(env):
     run(env)
-    evs = [json.loads(l) for l in (env["state"] / "ledger.jsonl").read_text().splitlines()]
+    evs = [json.loads(l) for l in (env["state"] / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
     assert evs[0]["ev"] == "stage" and evs[0]["task"] == 21 and evs[0]["to"] == "plan"
 
 
 def test_typed_stop_works_without_turn_status(env):
-    (env["tmp"] / "kstate").write_text("")
+    (env["tmp"] / "kstate").write_text("", encoding="utf-8")
     stop(env, kind="question", summary="Choose the parser behavior.")
     assert run(env)[0].endswith('stop=question needs=user "Choose the parser behavior."')
 
 
 def test_plain_result_surfaces_without_turn_status(env):
-    (env["tmp"] / "kstate").write_text("")
-    (env["tmp"] / "pane").write_text("Checks passed.\nRESULT #21: done\n")
+    (env["tmp"] / "kstate").write_text("", encoding="utf-8")
+    (env["tmp"] / "pane").write_text("Checks passed.\nRESULT #21: done\n", encoding="utf-8")
     assign = env["state"] / "assign.txt"
-    assign.write_text(assign.read_text().replace("wf ", "task ", 1))
+    assign.write_text(assign.read_text(encoding="utf-8").replace("wf ", "task ", 1), encoding="utf-8")
     assert run(env)[0].endswith("result=RESULT #21: done")
 
 
 def test_tracking_uses_configured_provider_alias(env):
-    (env["wt"] / ".rex-orchestrator.json").write_text(json.dumps({"providers": {"builder": "codex"}}))
+    (env["wt"] / ".rex-orchestrator.json").write_text(json.dumps({"providers": {"builder": "codex"}}), encoding="utf-8")
     run(env)
     ledger_file = env["state"] / "ledger.jsonl"
-    assert json.loads(ledger_file.read_text().splitlines()[0])["provider"] == "builder"
+    assert json.loads(ledger_file.read_text(encoding="utf-8").splitlines()[0])["provider"] == "builder"
 
 
 def test_custom_adapter_supplies_effective_state_without_hook_fields(env):
     adapter = env["wt"] / "adapter"
     adapter.write_text("""#!/bin/bash
 echo '{"worktrees":[{"name":"wt1","state":"waiting"}]}'
-""")
+""", encoding="utf-8")
     adapter.chmod(0o755)
-    (env["wt"] / ".rex-orchestrator.json").write_text(json.dumps({"task_backend": ["./adapter"]}))
+    (env["wt"] / ".rex-orchestrator.json").write_text(json.dumps({"task_backend": ["./adapter"]}), encoding="utf-8")
     assert "📝🔐" in run(env)[0]
+
+
+def test_windows_pane_process_and_crlf_assignments(env):
+    """Rex on Windows reports argv0 as a full path with .exe; assign.txt edited there may be CRLF."""
+    rex = env["tmp"] / "bin" / "rex"
+    rex.write_text(FAKE_REX.replace('"argv0":"codex"', '"argv0":"C:\\\\Tools\\\\codex.exe"'),
+                   encoding="utf-8", newline="\n")
+    assign = env["state"] / "assign.txt"
+    assign.write_bytes(assign.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    line = run(env)[0]
+    assert OLD_FORMAT.match(line) and line.split(" | ")[0].endswith(" parser")
+    ledger_file = env["state"] / "ledger.jsonl"
+    assert json.loads(ledger_file.read_text(encoding="utf-8").splitlines()[0])["provider"] == "codex"

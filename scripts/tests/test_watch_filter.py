@@ -108,9 +108,9 @@ def test_idle_timer_restarts_when_line_changes():
 
 def test_cli_logs_everything_prints_wakes(tmp_path):
     p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "watch_filter.py"), str(tmp_path)],
-                       input="\n".join([STAGE_TICK, GATE, OFFLINE]) + "\n", capture_output=True, text=True, timeout=30)
+                       input="\n".join([STAGE_TICK, GATE, OFFLINE]) + "\n", capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert p.stdout.strip().splitlines() == [GATE]
-    log = (tmp_path / ".tabs_last" / "ticks.log").read_text()
+    log = (tmp_path / ".tabs_last" / "ticks.log").read_text(encoding="utf-8")
     assert STAGE_TICK in log and OFFLINE in log and "WAKE " + GATE in log
 
 
@@ -156,10 +156,10 @@ def test_long_busy_stretch_resets_idle_clock():
 
 def test_seed_rearms_stopped_and_idle_tabs(tmp_path):
     import os
-    (tmp_path / "project").write_text("project 26 🔨4/5✋ fire ring")
-    (tmp_path / "worker-b").write_text("worker-b 30 🔍✋ clarity")
-    (tmp_path / "worker-b.stopfrag").write_text("stop=gate needs=user")
-    (tmp_path / "worker-a").write_text("worker-a 31 🔨 grip")
+    (tmp_path / "project").write_text("project 26 🔨4/5✋ fire ring", encoding="utf-8")
+    (tmp_path / "worker-b").write_text("worker-b 30 🔍✋ clarity", encoding="utf-8")
+    (tmp_path / "worker-b.stopfrag").write_text("stop=gate needs=user", encoding="utf-8")
+    (tmp_path / "worker-a").write_text("worker-a 31 🔨 grip", encoding="utf-8")
     for n in ("project", "worker-b", "worker-a"):
         os.utime(tmp_path / n, (1000, 1000))
     f = Filter(idle_secs=600)

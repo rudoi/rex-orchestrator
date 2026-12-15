@@ -415,7 +415,7 @@ def state(tmp_path, monkeypatch):
 
 
 def write_ledger(path, events):
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         for e in events:
             f.write(json.dumps(e) + "\n")
 
@@ -427,7 +427,7 @@ def test_shadow_line(state):
     ev = R.shadow(1, "review_gate", "codex", {"model": "x"}, {"tags": "project,bug", "desc": ""}, policy(),
                   R.TagLookup(use_tasks=False))
     assert ev["route"]["provider"] == "claude" and ev["real"]["provider"] == "codex" and ev["agree"] is False
-    last = json.loads(led.read_text().splitlines()[-1])
+    last = json.loads(led.read_text(encoding="utf-8").splitlines()[-1])
     assert last["ev"] == "shadow" and last["real"]["model"] == "x"
 
 
@@ -471,11 +471,11 @@ def test_cli_route_and_bad_args(state):
     write_ledger(state / "ledger.jsonl", [quota(at=datetime.now(timezone.utc) - timedelta(minutes=5),
                                                 reset=datetime.now(timezone.utc) + timedelta(days=3))])
     out = subprocess.run([sys.executable, os.path.join(SCRIPTS, "route.py"), "1", "review_gate", "--tags", "project,bug"],
-                         capture_output=True, text=True, env={**os.environ})
+                         capture_output=True, text=True, encoding="utf-8", env={**os.environ})
     lines = out.stdout.strip().splitlines()
     assert out.returncode == 0 and json.loads(lines[0])["provider"] == "claude"
     assert lines[1].startswith("route #1 review_gate -> claude opus/high")
-    bad = subprocess.run([sys.executable, os.path.join(SCRIPTS, "route.py"), "1"], capture_output=True, text=True)
+    bad = subprocess.run([sys.executable, os.path.join(SCRIPTS, "route.py"), "1"], capture_output=True, text=True, encoding="utf-8")
     assert bad.returncode == 2 and bad.stderr.startswith("usage:")
 
 
