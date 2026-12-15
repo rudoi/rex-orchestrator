@@ -1,0 +1,175 @@
+"""End-to-end: one tabs.sh pass with fake rex/keitora. Run: uv run --with pytest pytest scripts/tests -q
+
+The Monitor runs:  tabs.sh ... | grep -E '✋|❓|🔐|⛔|ERROR|error|Error' | awk '{k=$2" "$3; ...}'
+so these tests pin: the "CHANGE <wt> <id> <glyphs> <desc> | stage=<s> state=<k>" prefix, the flag glyphs,
+fields 2-3 = worktree and task, and that stop info only rides on flagged lines.
+"""
+import json
+import os
+import re
+import stat
+import subprocess
+
+import pytest
+
+SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TABS = os.environ.get("TABS_SH", os.path.join(SCRIPTS, "tabs.sh"))
+MONITOR_GREP = re.compile("✋|❓|🔐|⛔|ERROR|error|Error")
+OLD_FORMAT = re.compile(r"^CHANGE (\S+) (\d+) (\S+) (.+?) \| stage=(\S+) state=(\S*)( stop=.*)?$")
+
+FAKE_REX = r"""#!/bin/bash
+case "$1 $2" in
+  "block call") echo '{"foreground":{"argv0":"codex"}}' ;;
+  "window rename") echo "$@" >> "$FAKE_DIR/renames" ;;
+  *) [ "$1" = capture ] && cat "$FAKE_DIR/pane" 2>/dev/null ;;
+esac
+exit 0
+"""
+FAKE_KEITORA = r"""#!/bin/bash
+if [ "$1" = status ]; then
+  printf '{"worktrees":[{"name":"wt1","state":"%s","last_change_age_s":5}]}\n' "$(cat "$FAKE_DIR/kstate")"
+elif [ "$1 $2" = "task show" ]; then
+  echo '{"id":21,"title":"trait parser","tags":["project","bug"]}'
+fi
+"""
+
+
+def git(cwd, *a):
+    return subprocess.run(["git", *a], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def env(tmp_path):
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    for name, body in (("rex", FAKE_REX), ("keitora", FAKE_KEITORA)):
+        p = fake / name
+        p.write_text(body)
+        p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    wt = tmp_path / "wt1"
+    wt.mkdir()
+    git(wt, "init", "-q", "-b", "llm/x")
+    git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+    plan = wt / "plans" / "21-TraitRing"
+    plan.mkdir(parents=True)
+    (plan / "WORKFLOW_STATE.json").write_text(json.dumps({"work_number": "21", "stage": "plan", "branch": "llm/x"}))
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "assign.txt").write_text(f"wf {wt} 21 window-test pane-test parser\n")
+    (tmp_path / "kstate").write_text("idle")
+    e = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "FAKE_DIR": str(tmp_path), "TABS_ONCE": "1",
+         "ORCH_STATE": str(state), "ORCH_REPO": str(wt)}
+    return {"tmp": tmp_path, "wt": wt, "plan": plan, "state": state, "env": e}
+
+
+def stop(env, **kw):
+    r = {"version": 1, "kind": "gate", "stage": "plan", "summary": "Approve the plan for the parser fix.",
+         "options": [{"label": "Approve", "recommended": True}], "needs": "user", "evidence": [],
+         "commit": git(env["wt"], "rev-parse", "HEAD"), "pr_url": None}
+    r.update(kw)
+    (env["plan"] / "STOP.json").write_text(json.dumps(r))
+
+
+def run(env):
+    p = subprocess.run(["bash", TABS, "sess", str(env["state"] / "assign.txt")], capture_output=True, text=True,
+                       env=env["env"], timeout=60)
+    assert p.returncode == 0, p.stderr
+    return [l for l in p.stdout.splitlines() if l]
+
+
+def board_record(env):
+    p = env["state"] / ".tabs_last" / "wt1.stop"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def test_idle_plan_gate_line(env):
+    stop(env)
+    lines = run(env)
+    assert len(lines) == 1
+    line = lines[0]
+    m = OLD_FORMAT.match(line)
+    assert m, line
+    assert m.group(1, 2, 3, 5, 6) == ("wt1", "21", "📝✋", "plan", "idle")
+    assert line.endswith(' stop=gate needs=orchestrator was=user "Approve the plan for the parser fix."')
+    assert MONITOR_GREP.search(line)
+    assert line.split()[1:3] == ["wt1", "21"]  # the Monitor's awk dedupe key
+    rec = board_record(env)
+    assert rec["needs"] == "orchestrator" and rec["needs_file"] == "user"
+
+
+def test_no_repeat_then_changed_stop_reemits_same_title(env):
+    stop(env)
+    run(env)
+    assert run(env) == []
+    stop(env, kind="question", summary="Keep the previous option, or reset?",
+         options=[{"label": "Keep", "recommended": True}, {"label": "Reset", "recommended": False}])
+    lines = run(env)
+    assert len(lines) == 1 and "📝❓" in lines[0]
+    assert lines[0].endswith('stop=question needs=user "Keep the previous option, or reset?"')
+
+
+def test_busy_tab_has_no_stop_field_and_clears_board_record(env):
+    stop(env)
+    run(env)
+    (env["tmp"] / "kstate").write_text("busy")
+    (env["plan"] / "STOP.json").unlink()
+    lines = run(env)
+    assert len(lines) == 1 and "stop=" not in lines[0] and not MONITOR_GREP.search(lines[0])
+    assert OLD_FORMAT.match(lines[0]).group(6) == "busy"
+    assert board_record(env) is None
+
+
+def test_missing_stop_falls_back_to_pane(env):
+    (env["tmp"] / "pane").write_text("…\nAwaiting user: pick A or B\n› \n")
+    lines = run(env)
+    assert lines[0].endswith('stop=unknown(missing) scrape="Awaiting user: pick A or B"')
+
+
+def test_waiting_and_side_question_flags_still_work(env):
+    (env["tmp"] / "kstate").write_text("waiting")
+    assert "📝🔐" in run(env)[0]
+    (env["tmp"] / "pane").write_text("? 1 question · ⇧← to answer\n")
+    line = run(env)[0]
+    assert "📝❓" in line and "stop=unknown(missing)" in line
+
+
+def test_stale_stop_is_unknown(env):
+    stop(env, commit="f" * 40)
+    assert run(env)[0].endswith("stop=unknown(stale: commit is not HEAD)")
+
+
+def test_ledger_still_written(env):
+    run(env)
+    evs = [json.loads(l) for l in (env["state"] / "ledger.jsonl").read_text().splitlines()]
+    assert evs[0]["ev"] == "stage" and evs[0]["task"] == 21 and evs[0]["to"] == "plan"
+
+
+def test_typed_stop_works_without_turn_status(env):
+    (env["tmp"] / "kstate").write_text("")
+    stop(env, kind="question", summary="Choose the parser behavior.")
+    assert run(env)[0].endswith('stop=question needs=user "Choose the parser behavior."')
+
+
+def test_plain_result_surfaces_without_turn_status(env):
+    (env["tmp"] / "kstate").write_text("")
+    (env["tmp"] / "pane").write_text("Checks passed.\nRESULT #21: done\n")
+    assign = env["state"] / "assign.txt"
+    assign.write_text(assign.read_text().replace("wf ", "task ", 1))
+    assert run(env)[0].endswith("result=RESULT #21: done")
+
+
+def test_tracking_uses_configured_provider_alias(env):
+    (env["wt"] / ".rex-orchestrator.json").write_text(json.dumps({"providers": {"builder": "codex"}}))
+    run(env)
+    ledger_file = env["state"] / "ledger.jsonl"
+    assert json.loads(ledger_file.read_text().splitlines()[0])["provider"] == "builder"
+
+
+def test_custom_adapter_supplies_effective_state_without_hook_fields(env):
+    adapter = env["wt"] / "adapter"
+    adapter.write_text("""#!/bin/bash
+echo '{"worktrees":[{"name":"wt1","state":"waiting"}]}'
+""")
+    adapter.chmod(0o755)
+    (env["wt"] / ".rex-orchestrator.json").write_text(json.dumps({"task_backend": ["./adapter"]}))
+    assert "📝🔐" in run(env)[0]

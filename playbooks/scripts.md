@@ -1,0 +1,15 @@
+# Scripts
+
+| Commands | Purpose |
+| --- | --- |
+| `orch.sh`, `briefing.sh`, `board.sh` | Open the Rex orchestrator window, brief the agent, or show the board. |
+| `config.py`, `tasks.py` | Read repository config and call its task backend. |
+| `survey.sh`, `dispatch.sh` | Find worker panes and dispatch to a selected worker. |
+| `tabs.sh`, `watch_filter.py`, `wait_event.sh`, `stop.py` | Track worker turns and surface typed stops. |
+| `state.py`, `ledger.sh` | Maintain local state and record routing events. |
+| `route.sh`, `route_replay.py` | Recommend a stage route or replay earlier choices. |
+| `quota_snapshot.py`, `quota_loop.sh`, `codex_tokens.py` | Read provider usage or summarize explicitly selected session logs. |
+| `quality.py`, `daily_report.py` | Summarize review findings and activity. |
+| `focuser.sh` | Optional screen focus helper on macOS. |
+
+Run any command with `--help` to see its arguments.

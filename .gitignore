@@ -1,0 +1,14 @@
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.bak*
+.env
+.env.*
+.venv/
+.rex-orchestrator.json
+.rex-state/
+.evidence/
+STOP.json
+STOP.json.tmp
+.scrub-denylist
+scrub-denylist

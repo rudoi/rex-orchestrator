@@ -1,0 +1,15 @@
+{
+  "state_dir": ".git/rex-orchestrator",
+  "worker_session": "project-workers",
+  "worktrees": [
+    ".",
+    "../worker-a"
+  ],
+  "merge_rules": ".git/rex-orchestrator/RULES.md",
+  "task_backend": [
+    "keitora"
+  ],
+  "providers": {
+    "claude": "claude"
+  }
+}

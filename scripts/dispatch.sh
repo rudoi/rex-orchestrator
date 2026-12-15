@@ -1,0 +1,162 @@
+#!/bin/bash
+# One-command task start: reset the worker's tab, start the workflow, send the context,
+# then record it (assign.txt line, ledger dispatch, STATE.md assignment block).
+# Usage: dispatch.sh <worktree> <task-id> <provider> <model> <effort> <context-file>
+#                    [--plain] [--trial NAME] [--desc TEXT] [--dry-run]
+#   worktree   configured worktree basename
+#   provider   alias mapped to an installed CLI driver in the config
+#   context    file whose text is sent as the dispatch prompt after /workflow <id> ($workflow for codex/agy)
+# Env: ORCH_STATE (state dir), S (Rex worker session; default: configured worker_session).
+# --dry-run prints every action and sends/writes nothing. Claim the task first (tasks.py claim).
+# The agent must already be running in the tab (providers.md); this resets and dispatches only.
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; }
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+STATE_DIR="$(python3 "$HERE/config.py" state_dir)" || exit
+export ORCH_STATE="$STATE_DIR"
+export ORCH_REPO="$(python3 "$HERE/config.py" repo)"
+
+[ $# -ge 6 ] || { usage >&2; exit 2; }
+WT=$1 ID=$2 PROV=$3 MODEL=$4 EFFORT=$5 CTX=$6; shift 6
+TRIAL="" DESC="" DRY=0 MODE=wf
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --trial) TRIAL=${2:?--trial needs a name}; shift 2 ;;
+    --desc) DESC=${2:?--desc needs text}; shift 2 ;;
+    --plain) MODE=task; shift ;;
+    --dry-run) DRY=1; shift ;;
+    *) echo "dispatch.sh: unknown option $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+DRIVER=$(python3 "$HERE/config.py" driver "$PROV") || exit 2
+[ "$DRIVER" != manual ] || { echo "dispatch.sh: manual providers have no Rex driver" >&2; exit 2; }
+[[ "$ID" =~ ^[1-9][0-9]*$ ]] || { echo "dispatch.sh: task id must be a number" >&2; exit 2; }
+[[ "$WT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "dispatch.sh: invalid worktree name" >&2; exit 2; }
+[ -f "$CTX" ] || { echo "dispatch.sh: context file not found: $CTX" >&2; exit 2; }
+ASSIGN="$STATE_DIR/assign.txt"
+if [ "$DRY" = 0 ] && { [ ! -f "$ASSIGN" ] || [ ! -f "$STATE_DIR/STATE.md" ]; }; then
+  echo "dispatch.sh: initialize state with orch.sh up before dispatching" >&2
+  exit 1
+fi
+
+# Rex worker session
+S="${S:-$(python3 "$HERE/config.py" worker_session)}"
+[ -n "$S" ] || { echo "dispatch.sh: set worker_session or S" >&2; exit 1; }
+
+# Window and block: current assign.txt line first, else <wt>_ids.txt
+LINE=$(awk -v w="$WT" '($1=="wf"||$1=="task") { n=split($2,p,"/"); if (p[n]==w) { print; exit } }' "$ASSIGN" 2>/dev/null)
+WTPATH=""; WIN=""; BLK=""
+if [ -n "$LINE" ]; then read -r _ WTPATH _ WIN BLK OLDDESC <<<"$LINE"; fi
+if [ -f "$STATE_DIR/${WT}_ids.txt" ]; then
+  W2=$(awk 'NR==1 { print $1 }' "$STATE_DIR/${WT}_ids.txt"); B2=$(awk 'NR==1 { print $2 }' "$STATE_DIR/${WT}_ids.txt")
+  WIN=${WIN:-$W2}; BLK=${BLK:-$B2}
+fi
+if [ -z "$WTPATH" ]; then
+  paths=$(python3 "$HERE/config.py" worktrees) || exit
+  while IFS= read -r candidate; do
+    if [ "${candidate##*/}" = "$WT" ]; then WTPATH=$candidate; break; fi
+  done <<<"$paths"
+fi
+[ -n "$WTPATH" ] && [ -n "$WIN" ] && [ -n "$BLK" ] || { echo "dispatch.sh: cannot resolve path/window/block for $WT (assign.txt, ${WT}_ids.txt)" >&2; exit 1; }
+if [ -z "$DESC" ]; then
+  DESC=${OLDDESC:-}
+  [ -n "$DESC" ] || DESC=$(python3 "$HERE/tasks.py" show "$ID" 2>/dev/null | jq -r '.title // empty' | awk '{print $1,$2,$3}')
+  DESC=${DESC:-task}
+fi
+
+run() {  # print in dry-run, else execute
+  if [ "$DRY" = 1 ]; then printf 'DRY: %s\n' "$*"; else "$@"; fi
+}
+nap() { if [ "$DRY" = 1 ]; then echo "DRY: sleep $1"; else sleep "$1"; fi; }
+send() { run rex send --submit -s "$S" -b "$BLK" "$1" || exit; }
+key() { run rex send-key -s "$S" -b "$BLK" "$1" || exit; }
+
+
+# codex /new drops any session-only model, so pick it in the /model menu. The menu wraps and
+# opens on the current model, so step down until the highlighted row shows the wanted label.
+codex_label() { printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]'; }
+menu_pick() {  # step down until the highlighted numbered row contains $1 (max 12 steps)
+  local i=0 row
+  while [ $i -lt 12 ]; do
+    row=$(rex capture -s "$S" -b "$BLK" --trim | grep '›' | grep -E '[0-9]\. ' | tail -1)
+    row=$(printf '%s' "$row" | tr '[:upper:]' '[:lower:]')
+    case "$row" in *"$1"*) return 0 ;; esac
+    key down; sleep 0.5; i=$((i+1))
+  done
+  echo "WARNING menu row '$1' not found" >&2; return 1
+}
+codex_model() {
+  local label elabel
+  label=$(codex_label); [ -n "$label" ] || return 0
+  case "$EFFORT" in low) elabel="low" ;; medium) elabel="medium" ;; xhigh) elabel="extra high" ;; *) elabel="high " ;; esac
+  send "/model"; nap 3
+  menu_pick "$label" || { key escape; key escape; return 0; }
+  key enter; nap 2
+  menu_pick "$elabel" || { key escape; key escape; return 0; }
+  key s; nap 2                              # s = this session only (config default untouched)
+}
+
+CTXTEXT=$(cat "$CTX")
+if [ "$MODE" = wf ]; then
+  # Put context on the same submitted turn so planning sees it.
+  CTXTEXT="$CTXTEXT
+
+Before yielding for a gate, question, screen request, block, or completion, publish a valid STOP.json in the assigned plan directory. Keep review evidence local."
+else
+  CTXTEXT="Task #$ID. Leave task state to the orchestrator. Before yielding for a gate, question, or block, publish a valid STOP.json in the assigned plan directory. Finish with RESULT #$ID: done or RESULT #$ID: blocked - <reason>.
+
+$CTXTEXT"
+fi
+case "$DRIVER" in
+  claude)
+    send "/clear"; nap 3
+    # Set the session model/effort (a bare /clear keeps whatever the tab ran last).
+    send "/model $MODEL"; nap 4
+    send "/effort $EFFORT"; nap 3
+    ;;
+  codex)
+    send "/new"; nap 3
+    key enter; nap 12                      # "current worktree" option; wait out the splash
+    codex_model; nap 2
+    ;;
+  agy)
+    # agy has no documented fresh-conversation command in providers.md; /new is assumed (first use: capture to confirm)
+    send "/new"; nap 3
+    ;;
+esac
+if [ "$MODE" = wf ]; then
+  case "$DRIVER" in claude) workflow=/workflow ;; *) workflow='$workflow' ;; esac
+  send "$workflow $ID $CTXTEXT"
+else
+  send "$CTXTEXT"
+fi
+
+# Verify the tab's status line shows the requested model (codex /model is an interactive
+# picker, so dispatch cannot set it; a mismatch means the trial label would be wrong).
+if [ "$DRY" != 1 ]; then
+  sleep 4
+  shown=$(rex capture -s "$S" -b "$BLK" --trim 2>/dev/null | grep -i -o -E 'gpt-[0-9.]+-?[a-z ]+[a-z]+ (low|medium|high|xhigh)|opus|sonnet|haiku|gemini [0-9] [a-z]+' | tail -1)
+  want=$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]' | sed 's/^gpt-//')
+  if ! printf '%s' "$shown" | tr '[:upper:]' '[:lower:]' | grep -q -- "$want"; then
+    echo "dispatch.sh: WARNING tab shows '$shown', not $MODEL. Set the model by hand (codex: /model, pick, s = session only) and fix the ledger line." >&2
+  fi
+fi
+
+# Record: assign.txt, ledger, STATE.md
+NEWLINE="$MODE $WTPATH $ID $WIN $BLK $DESC"
+if [ "$DRY" = 1 ]; then
+  echo "DRY: assign.txt: replace/add -> $NEWLINE"
+else
+  mkdir -p "$STATE_DIR" || exit
+  touch "$ASSIGN" || exit
+  tmp=$(mktemp "$STATE_DIR/.assign.XXXXXX") || exit
+  awk -v w="$WT" -v nl="$NEWLINE" '
+    ($1=="wf"||$1=="task") { n=split($2,p,"/"); if (p[n]==w) { if (!done) print nl; done=1; next } }
+    { print } END { if (!done) print nl }' "$ASSIGN" > "$tmp" && mv "$tmp" "$ASSIGN" || exit
+fi
+REASON="dispatch.sh: $DESC"; [ -n "$TRIAL" ] && REASON="$REASON TRIAL $TRIAL"
+run "$HERE/ledger.sh" dispatch "$ID" "$([ "$MODE" = wf ] && echo plan || echo task)" "$PROV" "model=$MODEL" "effort=$EFFORT" "$REASON" || exit
+BLOCKTEXT="#$ID $DESC: $WT, $PROV $MODEL $EFFORT.${TRIAL:+ Trial $TRIAL.} Dispatched $(date +%F\ %H:%M)."
+run python3 "$HERE/state.py" --state "$STATE_DIR" assign-set "$WT" "$BLOCKTEXT" || exit
+echo "dispatched #$ID to $WT ($PROV $MODEL $EFFORT)$([ "$DRY" = 1 ] && echo ' [dry run]')"

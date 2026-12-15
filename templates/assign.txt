@@ -1,0 +1,1 @@
+# mode worktree-path task-id window-id pane-id short-description

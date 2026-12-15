@@ -1,0 +1,670 @@
+{
+  "_comment": "Example routing policy. Copy to a project-local file to customize. Underscore comments are documentation fields in valid JSON.",
+  "excluded_models": [
+    "fable"
+  ],
+  "eligibility": {
+    "_comment": "Optional provider restrictions for stages and review gates. Keys use provider names from models.",
+    "stage_exclusions": {
+      "agy": [
+        "staging",
+        "pr_open",
+        "review_gate",
+        "finalization"
+      ]
+    },
+    "gate_providers": {
+      "review_gate": "claude",
+      "design-judgment plan": "claude"
+    }
+  },
+  "version": 5,
+  "about": "Sample routing policy. Add dated entries when preferences change and retain superseded entries for replay.",
+  "preferences": [
+    {
+      "id": "P0-staging-claude",
+      "effective": "2000-01-12T17:00:00Z",
+      "kind": "prefer",
+      "provider": "claude",
+      "bias": 0.12,
+      "scope": {
+        "stages": [
+          "staging",
+          "finalization"
+        ],
+        "buckets": "*"
+      },
+      "supersedes": []
+    },
+    {
+      "id": "P1-stage-defaults",
+      "effective": "2000-01-12T17:00:00Z",
+      "kind": "prefer",
+      "provider": "claude",
+      "bias": 0.1,
+      "scope": {
+        "stages": [
+          "plan"
+        ],
+        "buckets": [
+          "design",
+          "prose",
+          "visual",
+          "sim"
+        ]
+      },
+      "supersedes": []
+    },
+    {
+      "id": "R1-refine-claude",
+      "effective": "2000-01-12T17:00:00Z",
+      "kind": "require",
+      "provider": "claude",
+      "scope": {
+        "stages": [
+          "refine"
+        ],
+        "buckets": "*"
+      },
+      "supersedes": []
+    },
+    {
+      "id": "R2-design-dialogue-visual-claude",
+      "effective": "2000-01-12T17:00:00Z",
+      "kind": "require",
+      "provider": "claude",
+      "scope": {
+        "stages": [
+          "plan",
+          "refine",
+          "staging"
+        ],
+        "buckets": [
+          "prose",
+          "design",
+          "visual"
+        ]
+      },
+      "supersedes": []
+    },
+    {
+      "id": "R3-dialogue-claude",
+      "effective": "2000-01-12T17:00:00Z",
+      "kind": "require",
+      "provider": "claude",
+      "scope": {
+        "stages": [
+          "implementing",
+          "testing"
+        ],
+        "buckets": [
+          "prose"
+        ]
+      },
+      "supersedes": []
+    },
+    {
+      "id": "P2a-neon-implementing-default",
+      "effective": "2000-01-12T20:49:00Z",
+      "kind": "prefer",
+      "provider": "agy",
+      "bias": 0.12,
+      "scope": {
+        "stages": [
+          "implementing",
+          "testing"
+        ],
+        "buckets": "*"
+      },
+      "supersedes": []
+    },
+    {
+      "id": "P2b-codex-bug-plans-staging",
+      "effective": "2000-01-12T20:49:00Z",
+      "kind": "prefer",
+      "provider": "codex",
+      "bias": 0.1,
+      "scope": {
+        "stages": [
+          "plan",
+          "staging"
+        ],
+        "buckets": [
+          "code",
+          "timing",
+          "docs",
+          "audio",
+          "general"
+        ]
+      },
+      "supersedes": []
+    },
+    {
+      "id": "P2c-agy-small-bug-plans",
+      "effective": "2000-01-12T20:50:00Z",
+      "kind": "prefer",
+      "provider": "agy",
+      "bias": 0.1,
+      "scope": {
+        "stages": [
+          "plan"
+        ],
+        "buckets": [
+          "code",
+          "timing",
+          "docs",
+          "audio",
+          "general"
+        ]
+      },
+      "supersedes": []
+    },
+    {
+      "id": "P3-spend-order",
+      "effective": "2000-01-12T20:50:00Z",
+      "kind": "prefer_order",
+      "order": {
+        "agy": 0.06,
+        "codex": 0.03,
+        "claude": 0.0
+      },
+      "scope": {
+        "stages": "*",
+        "buckets": "*"
+      },
+      "supersedes": []
+    },
+    {
+      "id": "P4-one-in-three-codex",
+      "effective": "2000-01-13T01:56:00Z",
+      "kind": "prefer",
+      "provider": "agy",
+      "bias": 0.05,
+      "scope": {
+        "stages": [
+          "implementing",
+          "testing"
+        ],
+        "buckets": "*"
+      },
+      "supersedes": [
+        "P2a-neon-implementing-default"
+      ]
+    },
+    {
+      "id": "P5a-codex-default-code",
+      "effective": "2000-01-13T03:47:00Z",
+      "kind": "prefer",
+      "provider": "codex",
+      "bias": 0.14,
+      "scope": {
+        "stages": [
+          "plan",
+          "fracture",
+          "singletonize",
+          "loss_check",
+          "sequencing",
+          "implementing",
+          "testing",
+          "staging",
+          "finalization"
+        ],
+        "buckets": [
+          "code",
+          "timing",
+          "docs",
+          "audio",
+          "general"
+        ]
+      },
+      "supersedes": [
+        "P4-one-in-three-codex",
+        "P2b-codex-bug-plans-staging",
+        "P2c-agy-small-bug-plans",
+        "P0-staging-claude"
+      ]
+    },
+    {
+      "id": "P5b-agy-capture-sim",
+      "effective": "2000-01-13T03:47:00Z",
+      "kind": "prefer",
+      "provider": "agy",
+      "bias": 0.14,
+      "scope": {
+        "stages": [
+          "plan",
+          "implementing",
+          "testing"
+        ],
+        "buckets": [
+          "capture",
+          "sim"
+        ]
+      },
+      "supersedes": []
+    },
+    {
+      "id": "P6-neon-mechanical",
+      "effective": "2000-01-14T09:00:00Z",
+      "kind": "prefer",
+      "provider": "agy",
+      "bias": 0.12,
+      "scope": {
+        "stages": [
+          "sequencing",
+          "implementing",
+          "testing",
+          "staging",
+          "finalization"
+        ],
+        "buckets": [
+          "code",
+          "timing",
+          "docs",
+          "general",
+          "sim"
+        ]
+      },
+      "supersedes": [
+        "P5a-codex-default-code"
+      ]
+    },
+    {
+      "id": "P7-no-parking",
+      "effective": "2000-01-14T17:35:00Z",
+      "kind": "note",
+      "provider": null,
+      "scope": {
+        "stages": "*",
+        "buckets": "*"
+      },
+      "supersedes": []
+    }
+  ],
+  "models": {
+    "claude": {
+      "model": "opus",
+      "effort": {
+        "default": "high"
+      },
+      "by_stage": {
+        "implementing": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "testing": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "sequencing": {
+          "model": "sonnet",
+          "effort": "medium"
+        },
+        "finalization": {
+          "model": "sonnet",
+          "effort": "medium"
+        }
+      }
+    },
+    "codex": {
+      "model": "gpt-6.3-astra",
+      "effort": {
+        "default": "high"
+      },
+      "by_stage": {
+        "implementing": {
+          "model": "gpt-6.3-astra",
+          "effort": "medium"
+        },
+        "testing": {
+          "model": "gpt-6.3-astra",
+          "effort": "medium"
+        },
+        "sequencing": {
+          "model": "gpt-6.3-astra",
+          "effort": "medium"
+        }
+      }
+    },
+    "agy": {
+      "model": "gemini-4-neon-high",
+      "effort": {
+        "default": "high"
+      }
+    }
+  },
+  "effort_floor": {
+    "plan": "high",
+    "refine": "high",
+    "staging": "high",
+    "review_gate": "high"
+  },
+  "buckets": {
+    "priority": [
+      "prose",
+      "design",
+      "visual",
+      "capture",
+      "sim",
+      "timing",
+      "audio",
+      "docs",
+      "code"
+    ],
+    "keywords": {
+      "prose": [
+        "dialogue",
+        "lore",
+        "writing",
+        "voice",
+        "narrative",
+        "quip",
+        "quips",
+        "knowledge",
+        "story",
+        "script",
+        "intermission",
+        "copywriting"
+      ],
+      "design": [
+        "design",
+        "feel",
+        "ux",
+        "gameplay-design",
+        "look"
+      ],
+      "visual": [
+        "vfx",
+        "shader",
+        "art",
+        "visual",
+        "sprite",
+        "sprites",
+        "animation",
+        "restyle",
+        "palette",
+        "lighting",
+        "glow",
+        "backdrop",
+        "backdrops",
+        "vfx-look"
+      ],
+      "capture": [
+        "capture",
+        "evidence",
+        "ads",
+        "ad",
+        "marketing",
+        "trailer",
+        "recording",
+        "clip",
+        "clips",
+        "video",
+        "screenshot",
+        "reel"
+      ],
+      "sim": [
+        "sim",
+        "simulation",
+        "sweep"
+      ],
+      "timing": [
+        "timing",
+        "tween",
+        "clock",
+        "frame",
+        "speed",
+        "schedule",
+        "scheduler",
+        "time_scale"
+      ],
+      "docs": [
+        "docs",
+        "documentation",
+        "readme",
+        "playbook"
+      ],
+      "code": [
+        "bug",
+        "fix",
+        "tooling",
+        "tools",
+        "refactor",
+        "perf",
+        "crash",
+        "test",
+        "tests",
+        "save",
+        "persistence",
+        "regression",
+        "cleanup",
+        "architecture",
+        "workflow",
+        "rendering"
+      ],
+      "audio": [
+        "audio",
+        "sfx",
+        "music",
+        "strudel",
+        "strudeland",
+        "song"
+      ]
+    },
+    "design_plan_words": [
+      "design",
+      "pick",
+      "look",
+      "feel",
+      "gameplay",
+      "dialogue",
+      "voice",
+      "restyle"
+    ],
+    "override_tags": {
+      "bug": "code",
+      "architecture": "code",
+      "refactor": "code",
+      "tooling": "code"
+    },
+    "about": "Tags decide the bucket; override_tags win outright (a bug in a visual system is code work). The description is used only when no tag matches."
+  },
+  "stage_groups": {
+    "plan": "plan",
+    "fracture": "plan",
+    "singletonize": "plan",
+    "loss_check": "plan",
+    "sequencing": "plan",
+    "refine": "refine",
+    "implementing": "implementing",
+    "testing": "implementing",
+    "staging": "staging",
+    "pr_open": "staging",
+    "review_gate": "review_gate",
+    "finalization": "finalization"
+  },
+  "continuity_stages": [
+    "fracture",
+    "singletonize",
+    "loss_check",
+    "sequencing",
+    "testing",
+    "staging",
+    "finalization"
+  ],
+  "continuity_bonus": 0.08,
+  "outcomes": {
+    "success": [
+      "accepted",
+      "merged",
+      "done",
+      "closed_already_fixed",
+      "closed-recommend"
+    ],
+    "failure": [
+      "sent_back",
+      "redo",
+      "regressions",
+      "abandoned"
+    ],
+    "friction_penalty": {
+      "redo": 0.5,
+      "high": 0.5
+    },
+    "low_quality_max": 2,
+    "reopen_weight": 0.5
+  },
+  "fit": {
+    "global_prior": 0.8,
+    "global_weight": 5,
+    "stage_weight": 8,
+    "provider_weight": 8,
+    "priors": [
+      {
+        "provider": "agy",
+        "stage_group": "implementing",
+        "bucket": "timing",
+        "p": 0.45,
+        "weight": 3
+      },
+      {
+        "provider": "agy",
+        "stage_group": "implementing",
+        "bucket": "capture",
+        "p": 0.9,
+        "weight": 2
+      },
+      {
+        "provider": "claude",
+        "stage_group": "staging",
+        "bucket": "*",
+        "p": 0.9,
+        "weight": 2
+      }
+    ]
+  },
+  "pacing": {
+    "target_end_pct": 85,
+    "lambda": {
+      "claude": 250,
+      "codex": 125,
+      "agy": 125
+    },
+    "slack_kappa": 0.3,
+    "reserve_pct": {
+      "claude": 10,
+      "codex": 5,
+      "agy": 5
+    },
+    "reserve_for": {
+      "claude": [
+        "plan",
+        "refine",
+        "staging",
+        "review_gate",
+        "finalization"
+      ],
+      "codex": [],
+      "agy": []
+    },
+    "hard_cap_pct": {
+      "claude": 97,
+      "codex": 97,
+      "agy": 97
+    },
+    "five_hour_cap_pct": {
+      "agy": 95
+    },
+    "default_burn_pct": {
+      "claude": {
+        "plan": 0.8,
+        "refine": 0.8,
+        "implementing": 1.0,
+        "staging": 0.6,
+        "review_gate": 0.4,
+        "finalization": 0.4
+      },
+      "codex": {
+        "plan": 0.4,
+        "refine": 0.4,
+        "implementing": 0.6,
+        "staging": 0.4,
+        "review_gate": 0.3,
+        "finalization": 0.3
+      },
+      "agy": {
+        "plan": 0.6,
+        "refine": 0.6,
+        "implementing": 1.0,
+        "staging": 0.6,
+        "review_gate": 0.4,
+        "finalization": 0.4
+      }
+    },
+    "burn_prior_runs": 3,
+    "max_run_hours": 8,
+    "reserved_max_age_hours": 24,
+    "idle_stages": [
+      "review_gate",
+      "pr_open",
+      "none",
+      "complete"
+    ],
+    "about": "The lambda values weight the incremental cost of exceeding quota pace."
+  },
+  "escalation": {
+    "margin": 0.03,
+    "stale_hours": {
+      "claude": 6,
+      "codex": 6,
+      "agy": 3
+    }
+  },
+  "stops": {
+    "about": "Optionally route routine plan gates to the orchestrator. The worker's original recipient remains visible.",
+    "reclassify_plan_gates": true,
+    "design_buckets": [
+      "design",
+      "prose",
+      "visual"
+    ],
+    "design_scope_words": [
+      "design",
+      "scope",
+      "look",
+      "feel",
+      "gameplay",
+      "balance",
+      "dialogue",
+      "voice",
+      "art",
+      "style",
+      "player-facing",
+      "ux",
+      "tone",
+      "content",
+      "pricing",
+      "spend",
+      "publish",
+      "public",
+      "delete",
+      "out of scope",
+      "descope",
+      "expand",
+      "cut",
+      "pick",
+      "choose",
+      "direction",
+      "options"
+    ],
+    "scrape_patterns": [
+      "Awaiting user",
+      "Open decision",
+      "RESULT #",
+      "STOP",
+      "needs your",
+      "Approve",
+      "Which option"
+    ]
+  }
+}

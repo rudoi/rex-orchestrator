@@ -1,0 +1,198 @@
+#!/bin/bash
+# Keep Rex tab titles current for dispatched work; print one line per change.
+# Usage: tabs.sh <rex-session-id> <assignments-file>
+# Assignments file, one line per busy worktree (re-read every cycle, so edit it live):
+#   <mode> <worktree-path> <task-id> <window-id> <block-id> <short desc...>
+#   mode: wf   = running the repo's /workflow (title follows WORKFLOW_STATE.json)
+#         task = a plain dispatched task
+# Output: "CHANGE <title> | stage=<s> state=<k>[ stop=...]" -- watch it with the Monitor tool.
+#   When the tab is flagged (✋ ❓ 🔐 ⛔) and runs /workflow, the worker's STOP.json is read (stop.py)
+#   and appended: stop=<kind> needs=<who>[ was=user] "<summary>", or stop=unknown(<why>) with
+#   scrape="<pane line>" as the fallback. A changed stop re-emits the line even if the title is the same.
+#   The record also goes to .tabs_last/<wt>.stop (JSON) for the board.
+# TABS_ONCE=1 runs a single pass (tests).
+# Ledger: every stage transition, provider switch and model/effort change is appended to ledger.jsonl
+# beside the assignments file (one JSON object per line). ledger.sh annotates and reports.
+case "${1:-}" in -h|--help) echo 'Usage: tabs.sh <rex-session> <assignments-file>'; exit ;; esac
+S="${1:?usage: tabs.sh <rex-session-id> <assignments-file>}"
+ASSIGN="${2:?usage: tabs.sh <rex-session-id> <assignments-file>}"
+LAST="$(dirname "$ASSIGN")/.tabs_last"; mkdir -p "$LAST"
+LEDGER="$(dirname "$ASSIGN")/ledger.jsonl"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PROVIDERS=$(python3 "$HERE/config.py" providers) || exit
+
+# Which agent runs in the pane: claude | codex | agy | none (a bare shell).
+provider_of() {
+  local p
+  p=$(rex block call -s "$S" -b "$1" process 2>/dev/null | jq -r '.foreground.argv0 // .child.argv0 // ""')
+  case "$(basename "${p:-}")" in claude) echo claude ;; codex) echo codex ;; agy|antigravity*) echo agy ;; *) echo none ;; esac
+}
+
+# Model and effort as the pane footer shows them, "model effort" (either may be "-").
+# codex: "GPT-6.3-Astra high · <cwd>". agy: "Gemini 4 Neon (High)". claude: effort only, and
+# only while its "◐ medium · /effort" hint shows; its model comes from the dispatch instead.
+model_of() {  # $1 block, $2 provider
+  local foot m e
+  foot=$(rex capture -s "$S" -b "$1" --trim 2>/dev/null | tail -n 6)
+  case "$2" in
+    codex)
+      m=$(sed -nE 's/^[[:space:]]*([A-Za-z0-9.-]+) (minimal|low|medium|high|xhigh) · .*/\1 \2/p' <<<"$foot" | tail -1)
+      [ -n "$m" ] && { tr '[:upper:]' '[:lower:]' <<<"$m"; return; } ;;
+    agy)
+      # Footer: "auto · Gemini 4 Neon · high". Older builds: "Gemini 4 Neon (High)".
+      m=$(grep -oE '(Gemini|Claude|GPT)[^·()]* · (low|medium|high|xhigh)' <<<"$foot" | tail -1)
+      if [ -n "$m" ]; then
+        e=${m##* · }; m=${m% · *}
+        echo "$(sed -E 's/ +$//; s/ /-/g' <<<"$m" | tr '[:upper:]' '[:lower:]') $e"; return
+      fi
+      m=$(grep -oE '(Gemini|Claude|GPT)[^()·]*\((Low|Medium|High|XHigh)\)' <<<"$foot" | tail -1)
+      if [ -n "$m" ]; then
+        e=$(sed -E 's/.*\((.*)\)/\1/' <<<"$m" | tr '[:upper:]' '[:lower:]')
+        m=$(sed -E 's/ *\(.*//; s/ /-/g' <<<"$m" | tr '[:upper:]' '[:lower:]')
+        echo "$m $e"; return
+      fi ;;
+    claude)
+      e=$(grep -oE '[◐◑◒◓○●] (low|medium|high|xhigh|max) · /effort' <<<"$foot" | awk '{print $2}' | tail -1)
+      echo "- ${e:--}"; return ;;
+  esac
+  echo "- -"
+}
+
+ledger() { jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$@" '$ARGS.named + {ts:$ts}' >> "$LEDGER"; }
+
+glyph() {
+  case "$1" in
+    plan) echo "📝" ;; refine) echo "🔍" ;;
+    fracture|singletonize) echo "🧩" ;; loss_check|sequencing) echo "🔢" ;;
+    implementing) echo "🔨" ;; testing) echo "🧪" ;; staging) echo "📦" ;;
+    review_gate|pr_open) echo "👀" ;; finalization) echo "🏁" ;; complete) echo "✅" ;;
+    task) echo "🔧" ;; *) echo "❔" ;;
+  esac
+}
+
+# Find this task's WORKFLOW_STATE.json: work_number == task id, else branch == the
+# worktree's current branch (agents sometimes pick their own work number).
+find_state() {
+  local dir=$1 id=$2 br f n
+  br=$(git -C "$dir" --no-optional-locks branch --show-current 2>/dev/null)
+  { find "$dir/plans" -name WORKFLOW_STATE.json -not -path '*/archive/*' 2>/dev/null
+    [ -f "$dir/WORKFLOW_STATE.json" ] && echo "$dir/WORKFLOW_STATE.json"; } > "$LAST/.cands"
+  while read -r f; do
+    n=$(jq -r '.work_number // empty' "$f" 2>/dev/null)
+    [[ "$n" =~ ^[0-9]+$ ]] && [ "$((10#$n))" = "$id" ] && { echo "$f"; return; }
+  done < "$LAST/.cands"
+  while read -r f; do
+    [ -n "$br" ] && [ "$(jq -r '.branch // empty' "$f" 2>/dev/null)" = "$br" ] && { echo "$f"; return; }
+  done < "$LAST/.cands"
+}
+
+while true; do
+  # Query the task backend from an assigned worktree for repository-scoped status.
+  wt0=$(awk '$1=="wf"||$1=="task"{print $2; exit}' "$ASSIGN")
+  status=$(python3 "$HERE/tasks.py" --repo "${wt0:-.}" status 2>/dev/null) || status='{"worktrees":[]}'
+  while read -r mode dir id win blk desc; do
+    case "$mode" in wf|task) ;; *) continue ;; esac
+    wt=$(basename "$dir")
+    prog=""
+    sf=""
+    if [ "$mode" = wf ]; then
+      sf=$(find_state "$dir" "$id")
+      if [ -n "$sf" ]; then
+        stage=$(jq -r '.stage' "$sf")
+        prog=$(jq -r 'if .stage=="implementing" and ((.sequenced_stages//[])|length)>0
+                      then "\((.implementation_progress.completed_stages//[])|length)/\(.sequenced_stages|length)"
+                      else "" end' "$sf")
+      else
+        stage=none   # workflow not started yet, or its state file is somewhere unexpected
+      fi
+    else
+      stage=task
+    fi
+    # The task backend supplies the effective turn state.
+    turn_state=$(jq -r --arg w "$wt" '[.worktrees[]? | select(.name==$w)] | first | .state // empty' <<<"$status")
+    # Read the agy pane footer when the task backend has no live turn signal.
+    prov=$(provider_of "$blk")
+    if [ "$prov" = agy ] && { [ -z "$turn_state" ] || [ "$turn_state" = offline ]; }; then
+      foot=$(rex capture -s "$S" -b "$blk" --trim 2>/dev/null | tail -n 12)
+      # A permission prompt also shows "esc to cancel", so look for the prompt first.
+      if grep -qE '↑/↓ Navigate|Allow [a-z ]+\?|Do you want to' <<<"$foot"; then turn_state=waiting
+      elif grep -q 'esc to cancel' <<<"$(tail -n 3 <<<"$foot")"; then turn_state=busy
+      elif grep -q 'for shortcuts' <<<"$(tail -n 3 <<<"$foot")"; then turn_state=idle
+      else turn_state=waiting; fi   # anything else (a prompt or dialog) needs a look
+    fi
+    flag=""
+    if [ "$stage" != complete ]; then
+      case "$turn_state" in idle) flag="✋" ;; waiting) flag="🔐" ;; offline) flag="⛔" ;; esac
+    fi
+    # Codex asks side questions mid-turn without firing a hook; read them off the pane.
+    pane=$(rex capture -s "$S" -b "$blk" --trim 2>/dev/null | tail -n 40)
+    # A Codex spinner can be fresher than the backend's last waiting signal.
+    if [ "$prov" = codex ] && [ "$turn_state" = waiting ] \
+        && tail -n 8 <<<"$pane" | grep -q 'esc to interrupt' \
+        && ! tail -n 15 <<<"$pane" | grep -qE 'to answer|enter submit'; then
+      turn_state=busy; flag=""
+    fi
+    # Claude AskUserQuestion menus write no STOP.json either ("Enter to select · ↑/↓ to navigate").
+    if tail -n 15 <<<"$pane" | grep -qE 'to answer|enter submit|Enter to select|↑/↓ to navigate|↑/↓ Navigate'; then
+      flag="❓"
+    fi
+    # Check a newly written STOP even when the task backend provides no turn state.
+    stopfrag=""
+    if [ -n "$flag" ] || [ -f "${sf%/*}/STOP.json" ] ||
+        compgen -G "$dir/plans/*-*/STOP.json" >/dev/null; then
+      stopfrag=$(python3 "$HERE/stop.py" read "$dir" "$id" --state "$sf" --out "$LAST/$wt.stop" <<<"$pane")
+    fi
+    if [ "$mode" = task ] && [[ "$id" =~ ^[1-9][0-9]*$ ]]; then
+      result=$(grep -m 1 -E "^RESULT #$id: (done[[:space:]]*$|blocked([[:space:]]|$))" <<<"$pane")
+      if [ -n "$result" ] && [[ "$stopfrag" != stop=gate* && "$stopfrag" != stop=question* ]]; then
+        flag="✋"
+        stopfrag="result=$result"
+      fi
+    fi
+    case "$stopfrag" in
+      stop=gate*|stop=screen_request*) flag="✋" ;;
+      stop=question*) flag="❓" ;;
+      stop=blocked*) flag="⛔" ;;
+      stop=done*) flag="✋" ;;
+      *) [ -n "$flag" ] || stopfrag="" ;;
+    esac
+    [ -n "$stopfrag" ] || rm -f "$LAST/$wt.stop"
+    # Ledger: log stage transitions and provider switches. $LAST/<wt>.ledger holds
+    # "<task> <stage> <provider>" as last logged. A bare shell (agent exited or mid-swap)
+    # keeps the previous provider so a swap logs once, when the new agent appears.
+    # The file also carries "<model> <effort>" as last seen ("-" = unknown). A model event is
+    # logged when either changes to a known value; unknown values keep the last known ones.
+    lid= lstage= lprov= lmodel= leffort=; read -r lid lstage lprov lmodel leffort < "$LAST/$wt.ledger" 2>/dev/null
+    read -r model effort <<<"$(model_of "$blk" "$prov")"
+    if [ "$prov" = none ]; then
+      prov=${lprov:-none}
+    else
+      prov=$(jq -r --arg driver "$prov" 'to_entries | map(select(.value==$driver)) | first | .key // $driver' <<<"$PROVIDERS")
+    fi
+    [ "$prov" != "$lprov" ] && { lmodel=-; leffort=-; }   # a swap forgets the old agent's model
+    [ "${model:--}" = - ] && model=${lmodel:--}
+    [ "${effort:--}" = - ] && effort=${leffort:--}
+    if [ "$lid" != "$id" ] || [ "$lstage" != "$stage" ]; then
+      [ "$lid" = "$id" ] && from=$lstage || from=""
+      ledger --arg ev stage --argjson task "$id" --arg wt "$wt" --arg from "$from" --arg to "$stage" --arg provider "$prov" --arg model "$model" --arg effort "$effort"
+    elif [ "$lprov" != "$prov" ]; then
+      ledger --arg ev provider --argjson task "$id" --arg wt "$wt" --arg stage "$stage" --arg from "$lprov" --arg to "$prov" --arg model "$model" --arg effort "$effort"
+    elif [ "$model" != "${lmodel:--}" ] || [ "$effort" != "${leffort:--}" ]; then
+      ledger --arg ev model --argjson task "$id" --arg wt "$wt" --arg stage "$stage" --arg provider "$prov" --arg model "$model" --arg effort "$effort"
+    fi
+    echo "$id $stage $prov $model $effort" > "$LAST/$wt.ledger"
+    title="$wt $id $(glyph "$stage")$prog$flag $desc"
+    newtitle=0
+    if [ "$(cat "$LAST/$wt" 2>/dev/null)" != "$title" ]; then
+      rex window rename -s "$S" "$win" "$title" >/dev/null 2>&1
+      printf '%s' "$title" > "$LAST/$wt"
+      newtitle=1
+    fi
+    if [ "$newtitle" = 1 ] || [ "$(cat "$LAST/$wt.stopfrag" 2>/dev/null)" != "$stopfrag" ]; then
+      echo "CHANGE $title | stage=$stage state=$turn_state${stopfrag:+ $stopfrag}"
+    fi
+    printf '%s' "$stopfrag" > "$LAST/$wt.stopfrag"
+  done < "$ASSIGN"
+  [ -n "${TABS_ONCE:-}" ] && break
+  sleep 10
+done
