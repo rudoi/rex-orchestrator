@@ -27,6 +27,9 @@
 #   is not a change: the last good stage and stop are kept for up to TABS_GRACE passes (default 3),
 #   then the failure shows (stage=none, or stop=unknown(reader error: ...)).
 # TABS_ONCE=1 runs a single pass (tests).
+# The loop exits when the process that started it is gone. A Monitor that expires or is stopped
+#   kills only its own shell, and the loop rarely writes, so no broken pipe ends it; without this
+#   check, every re-armed watcher left one more loop polling Rex. TABS_MAX_SECS also caps its lifetime.
 # Ledger: every stage transition, provider switch and model/effort change is appended to ledger.jsonl
 # beside the assignments file (one JSON object per line). ledger.sh annotates and reports.
 case "${1:-}" in -h|--help) echo 'Usage: tabs.sh <rex-session> <assignments-file>'; exit ;; esac
@@ -254,6 +257,8 @@ check_finished() {  # $1 task id, $2 yes when finished now
 }
 
 pass=0
+WATCH_PARENT=$PPID   # 1 when started detached: nothing to watch
+DEADLINE=${TABS_MAX_SECS:+$((SECONDS + TABS_MAX_SECS))}
 while true; do
   # Query the task backend from an assigned worktree for repository-scoped status.
   # A side tab's folder may lie outside the repository, so prefer a line without a name.
@@ -410,4 +415,6 @@ while true; do
     [ -z "$(find "${LAST%/*}/.watcher.json" -mmin +5 2>/dev/null)" ] || exit 0
   fi
   sleep 10
+  [ "$WATCH_PARENT" != 1 ] && ! kill -0 "$WATCH_PARENT" 2>/dev/null && exit 0
+  [ -n "$DEADLINE" ] && [ "$SECONDS" -ge "$DEADLINE" ] && exit 0
 done
