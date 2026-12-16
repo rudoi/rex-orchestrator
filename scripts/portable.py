@@ -10,6 +10,7 @@
     replace(src, dst)   os.replace that retries briefly while another process has dst open
                         (Windows refuses to replace an open file; POSIX never does).
     read_text(path)     a UTF-8 read that retries briefly on a Windows sharing violation.
+    read_json(path)     parsed JSON, retried briefly while the file is locked, gone or half-written.
 
 CLI: portable.py procs PATTERN   prints matching processes (like pgrep -fl); exit 1 if none.
 """
@@ -40,11 +41,11 @@ RETRIES = 10     # x RETRY_SECS: how long to wait out another process holding a 
 RETRY_SECS = 0.05
 
 
-def _retry(fn, tries, delay):
+def _retry(fn, tries, delay, errors=(PermissionError,)):
     for i in range(tries):
         try:
             return fn()
-        except PermissionError:
+        except errors:
             if i == tries - 1:
                 raise
             time.sleep(delay)
@@ -62,6 +63,15 @@ def read_text(path, tries=RETRIES, delay=RETRY_SECS):
         with open(path, encoding="utf-8") as f:
             return f.read()
     return _retry(read, tries, delay)
+
+
+def read_json(path, tries=RETRIES, delay=RETRY_SECS):
+    """The file's JSON, retried while it is locked, briefly missing or half-written (a writer
+    that truncates and rewrites in place, or deletes and recreates). The last error is raised."""
+    def load():
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    return _retry(load, tries, delay, (PermissionError, FileNotFoundError, ValueError))
 
 
 def _which(name):

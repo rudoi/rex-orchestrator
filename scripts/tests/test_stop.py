@@ -264,12 +264,13 @@ def test_cli_writes_board_record_and_never_crashes(repo, tmp_path):
     assert bad.returncode == 0 and bad.stdout.startswith("stop=unknown(")
 
 
-def test_locked_stop_file_reads_as_missing(repo, monkeypatch):
+@pytest.mark.parametrize("err", [PermissionError(13, "sharing violation"), FileNotFoundError(2, "deleted")])
+def test_locked_or_vanished_stop_file_reads_as_missing(repo, monkeypatch, err):
     put(repo, "1", rec(head(repo)))
 
-    def locked(path, **kw):
-        raise PermissionError(13, "sharing violation")
-    monkeypatch.setattr(S.portable, "read_text", locked)
+    def gone(path, **kw):
+        raise err
+    monkeypatch.setattr(S.portable, "read_json", gone)
     r = S.read(str(repo), 1, pol=POL, lookup=CODE)
     assert S.fragment(r) == "stop=unknown(missing)"
 
@@ -282,7 +283,14 @@ def test_board_record_write_failure_is_quiet(tmp_path, monkeypatch):
         raise PermissionError(13, "board.py has it open")
     monkeypatch.setattr(S.portable, "replace", held)
     S.write_out(str(out), {"status": "unknown"})
-    assert out.read_text(encoding="utf-8") == "old" and not (tmp_path / "wt.stop.tmp").exists()
+    assert out.read_text(encoding="utf-8") == "old" and not list(tmp_path.glob("*.tmp"))
+
+
+def test_board_record_temp_names_do_not_collide(tmp_path):
+    out = tmp_path / "wt.stop"
+    S.write_out(str(out), {"n": 1})
+    S.write_out(str(out), {"n": 2})
+    assert json.loads(out.read_text(encoding="utf-8")) == {"n": 2} and not list(tmp_path.glob("*.tmp"))
 
 
 @pytest.mark.skipif(not S.portable.WINDOWS, reason="only Windows refuses to replace an open file")
@@ -296,4 +304,4 @@ def test_cli_reports_the_stop_while_the_board_holds_its_record(repo, tmp_path):
         p = subprocess.run([sys.executable, os.path.join(SCRIPTS, "stop.py"), "read", str(repo), "1", "--out", str(out)],
                            input="", capture_output=True, text=True, encoding="utf-8", env=env)
     assert p.returncode == 0 and p.stdout.startswith("stop=gate needs=orchestrator was=user"), p.stdout
-    assert out.read_text(encoding="utf-8") == "old" and not (tmp_path / "wt.stop.tmp").exists()
+    assert out.read_text(encoding="utf-8") == "old" and not list(tmp_path.glob("*.tmp"))

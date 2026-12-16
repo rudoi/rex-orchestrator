@@ -23,6 +23,9 @@
 #   When a task has several state files (a copy at the worktree's top and one in its plan folder), the one
 #   changed last counts. If they disagree on stage or progress for 10 minutes, one "ERROR <wt> #<id> ..."
 #   line names them.
+# A read that fails mid-write (a state file or STOP.json being rewritten, locked or briefly gone)
+#   is not a change: the last good stage and stop are kept for up to TABS_GRACE passes (default 3),
+#   then the failure shows (stage=none, or stop=unknown(reader error: ...)).
 # TABS_ONCE=1 runs a single pass (tests).
 # Ledger: every stage transition, provider switch and model/effort change is appended to ledger.jsonl
 # beside the assignments file (one JSON object per line). ledger.sh annotates and reports.
@@ -36,6 +39,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/portable.sh"
 PROVIDERS=$("$ORCH_PYTHON" "$HERE/config.py" providers) || exit
 REQUIRE_WORKFLOW=$("$ORCH_PYTHON" "$HERE/config.py" require_workflow) || exit
+GRACE=${TABS_GRACE:-3}
 
 # Which agent runs in the pane: claude | codex | agy | none (a bare shell).
 provider_of() {
@@ -110,6 +114,42 @@ find_state() {
   while IFS= read -r f; do
     [ -n "$br" ] && [ "$(jq -r '.branch // empty' "$f" 2>/dev/null)" = "$br" ] && { echo "$f"; return; }
   done < "$LAST/.cands"
+}
+
+# "<stage>\x1f<progress>" from a state file; fails when it is unreadable, partial or has no stage.
+read_stage() {
+  jq -er '(.stage // empty | strings) as $s
+          | [$s, (if $s=="implementing" and ((.sequenced_stages//[])|length)>0
+                  then "\((.implementation_progress.completed_stages//[])|length)/\(.sequenced_stages|length)"
+                  else "" end)] | join("\u001f")' "$1" 2>/dev/null
+}
+
+# Workflow stage for a wf tab, as "stage\x1fprogress\x1fstate-file" (\x1f, not a tab, so read keeps
+# an empty progress). $LAST/<wt>.wf holds the last good read ("<task> <misses> <stage> <progress|->
+# <state-file>"); a failed read keeps it for GRACE passes, so a worker rewriting its state file
+# does not flap the stage to none.
+wf_stage() {
+  local dir=$1 id=$2 wt=$3 sf got hid hmiss hstage hprog hsf
+  hid= hmiss= hstage= hprog= hsf=; read -r hid hmiss hstage hprog hsf 2>/dev/null < "$LAST/$wt.wf"
+  sf=$(find_state "$dir" "$id")
+  [ -n "$sf" ] && got=$(read_stage "$sf")
+  if [ -z "$got" ] && [ "$hid" = "$id" ]; then   # had a good read: give a mid-write a moment
+    sleep 0.3
+    sf=$(find_state "$dir" "$id")
+    [ -n "$sf" ] && got=$(read_stage "$sf")
+  fi
+  if [ -n "$got" ]; then
+    IFS=$'\x1f' read -r hstage hprog <<<"$got"
+    echo "$id 0 $hstage ${hprog:--} $sf" > "$LAST/$wt.wf"
+    printf '%s\x1f%s\x1f%s\n' "$hstage" "$hprog" "$sf"
+  elif [ "$hid" = "$id" ] && [ "${hmiss:-0}" -lt "$GRACE" ]; then
+    echo "$id $((hmiss + 1)) $hstage $hprog $hsf" > "$LAST/$wt.wf"
+    hprog=${hprog#-}
+    printf '%s\x1f%s\x1f%s\n' "$hstage" "$hprog" "$hsf"
+  else
+    rm -f "$LAST/$wt.wf"   # workflow not started yet, or its state file is somewhere unexpected
+    printf 'none\x1f\x1f\n'
+  fi
 }
 
 # Report state files of one task that disagree for 10 minutes, once. A worker may write its copies one after
@@ -231,16 +271,8 @@ while true; do
     sf=""
     result=""
     if [ "$mode" = wf ]; then
-      sf=$(find_state "$dir" "$id")
+      IFS=$'\x1f' read -r stage prog sf <<<"$(wf_stage "$dir" "$id" "$wt")"
       check_copies "$dir" "$id"
-      if [ -n "$sf" ]; then
-        stage=$(jq -r '.stage' "$sf")
-        prog=$(jq -r 'if .stage=="implementing" and ((.sequenced_stages//[])|length)>0
-                      then "\((.implementation_progress.completed_stages//[])|length)/\(.sequenced_stages|length)"
-                      else "" end' "$sf")
-      else
-        stage=none   # workflow not started yet, or its state file is somewhere unexpected
-      fi
     else
       stage=task
     fi
@@ -299,6 +331,14 @@ while true; do
     if [ -n "$flag" ] || { [ "$turn_state" != busy ] && { [ -f "${sf%/*}/STOP.json" ] ||
         compgen -G "$dir/plans/*-*/STOP.json" >/dev/null; }; }; then
       stopfrag=$("$ORCH_PYTHON" "$HERE/stop.py" read "$dir" "$id" --state "$sf" --out "$LAST/$wt.stop" <<<"$pane")
+    fi
+    # A reader error is usually a file caught mid-write: keep the last fragment for GRACE passes.
+    if [[ "$stopfrag" == "stop=unknown(reader error"* ]]; then
+      smiss=$(( $(cat "$LAST/$wt.stopmiss" 2>/dev/null || echo 0) + 1 ))
+      echo "$smiss" > "$LAST/$wt.stopmiss"
+      [ "$smiss" -le "$GRACE" ] && stopfrag=$(cat "$LAST/$wt.stopfrag" 2>/dev/null)
+    else
+      rm -f "$LAST/$wt.stopmiss"
     fi
     if [ "$mode" = task ] && [[ "$id" =~ ^[1-9][0-9]*$ ]]; then
       result=$(grep -m 1 -E "^RESULT #$id: (done[[:space:]]*$|blocked([[:space:]]|$))" <<<"$pane")

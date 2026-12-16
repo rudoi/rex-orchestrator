@@ -262,3 +262,32 @@ def test_operator_name_in_a_stop_reads_as_user(env):
     (env["state"] / "config.json").write_text(json.dumps({"repo": str(env["wt"]), "operator_names": ["sam"]}), encoding="utf-8")
     stop(env, kind="question", summary="Keep it?", needs="sam")
     assert run(env)[0].endswith('stop=question needs=user "Keep it?"')
+
+
+def test_state_file_mid_rewrite_keeps_the_last_stage(env):
+    env["env"]["TABS_GRACE"] = "1"
+    sf = env["plan"] / "WORKFLOW_STATE.json"
+    assert run(env)  # first pass titles the tab at stage plan
+    sf.write_text('{"work_number": "21", "sta', encoding="utf-8")  # caught mid-write
+    assert run(env) == []  # held: no stage=none flap
+    assert (env["state"] / ".tabs_last" / "wt1").read_text(encoding="utf-8").startswith("wt1 21 📝")
+    sf.write_text(json.dumps({"work_number": "21", "stage": "plan", "branch": "llm/x"}), encoding="utf-8")
+    assert run(env) == []  # back to good: still no change
+    sf.unlink()
+    assert run(env) == []  # one miss is within the grace
+    lines = run(env)  # a second miss is real: the workflow's state is gone
+    assert len(lines) == 1 and "stage=none" in lines[0], lines
+    stages = [json.loads(l) for l in (env["state"] / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(e["from"], e["to"]) for e in stages if e["ev"] == "stage"] == [("", "plan"), ("plan", "none")]
+
+
+def test_stop_reader_error_keeps_the_last_stop(env):
+    env["env"]["TABS_GRACE"] = "1"
+    stop(env)
+    first = run(env)
+    assert first[0].endswith('"Approve the plan for the parser fix."')
+    env["env"]["ROUTE_POLICY"] = str(env["tmp"] / "missing-policy.json")  # stop.py now fails to read
+    assert run(env) == []  # held within the grace
+    assert board_record(env)["status"] == "ok"
+    lines = run(env)
+    assert len(lines) == 1 and "stop=unknown(reader error: FileNotFoundError)" in lines[0], lines
