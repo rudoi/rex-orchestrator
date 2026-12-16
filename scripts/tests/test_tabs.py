@@ -291,3 +291,35 @@ def test_stop_reader_error_keeps_the_last_stop(env):
     assert board_record(env)["status"] == "ok"
     lines = run(env)
     assert len(lines) == 1 and "stop=unknown(reader error: FileNotFoundError)" in lines[0], lines
+
+
+def _alive(pid):
+    return subprocess.run([BASH, "-c", f"kill -0 {pid}"], capture_output=True).returncode == 0
+
+
+def _wait_gone(pid, secs):
+    import time
+    end = time.time() + secs
+    while time.time() < end:
+        if not _alive(pid):
+            return True
+        time.sleep(1)
+    return False
+
+
+def test_loop_exits_when_its_parent_dies(env):
+    # A Monitor that expires kills only its shell; the loop must notice and stop polling Rex.
+    e = {k: v for k, v in env["env"].items() if k != "TABS_ONCE"}
+    pidfile = env["tmp"] / "tabs.pid"
+    script = f'"{TABS}" sess "{env["state"] / "assign.txt"}" >/dev/null 2>&1 & echo $! > "{pidfile.as_posix()}"; sleep 2'
+    subprocess.run([BASH, "-c", script], env=e, timeout=30)
+    pid = pidfile.read_text().strip()
+    assert _wait_gone(pid, 240), "tabs.sh kept running after its parent exited"
+
+
+def test_loop_honours_max_secs(env):
+    e = {k: v for k, v in env["env"].items() if k != "TABS_ONCE"}
+    e["TABS_MAX_SECS"] = "1"
+    p = subprocess.run([BASH, TABS, "sess", str(env["state"] / "assign.txt")], capture_output=True, text=True,
+                       encoding="utf-8", env=e, timeout=300)
+    assert p.returncode == 0, p.stderr
