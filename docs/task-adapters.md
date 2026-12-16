@@ -1,6 +1,6 @@
 # Task adapter
 
-All task operations enter through `scripts/tasks.py`. The default calls `keitora task <operation> … --json` or `keitora status --json`. To use a different CLI, set `task_backend` to an argv array such as `["./tools/task-adapter"]`. The executable receives the operation and arguments below and runs with the working directory set to the project, or to the checkout selected with `--repo`. An executable path containing a slash resolves relative to the project config. Implement a wrapper when the underlying CLI has different flags or output.
+All task operations enter through `scripts/tasks.py`. The default calls `keitora task <operation> … --json` or `keitora status --json`. To use a different CLI, set `task_backend` to an argv array such as `["./tools/task-adapter"]`. The executable receives the operation and arguments below and runs with the working directory set to the project, or to the checkout selected with `--repo`. `--worker NAME` selects a configured worktree by name. For a worktree on another machine, `--worker` (or `--repo` with its path) runs the adapter from a local stand-in checkout with the same basename, so a tracker whose data is local to this machine still sees the right owner. An executable path containing a slash resolves relative to the project config. Implement a wrapper when the underlying CLI has different flags or output.
 
 | Invocation after the adapter executable | Standard output on success |
 | --- | --- |

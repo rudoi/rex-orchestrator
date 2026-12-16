@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read a worker's typed STOP.json for one assignment.
 
-  stop.py read <worktree> <task> [--state WORKFLOW_STATE.json] [--out FILE] [--json]  < pane-tail
+  stop.py read <worktree> <task> [--state WORKFLOW_STATE.json] [--out FILE] [--facts FILE] [--json]  < pane-tail
 
 Prints one event fragment for tabs.sh, e.g.
   stop=gate needs=orchestrator was=user "Approve the build script plan."
@@ -16,6 +16,9 @@ plans/<work>-<Description>/STOP.json in the assigned worktree. The poller checks
 the record, checks stage and PR against WORKFLOW_STATE.json and commit against HEAD (for `done`, the
 merged SHA against the integration ref), and treats a missing, ambiguous, invalid or stale record as unknown.
 Nothing here grants approval or permission; it only says who should look next.
+For a worktree on another machine, <worktree> is the local mirror of its files (remote.sh) and
+--facts names a JSON file with what that host's probe saw: {"head": "<sha>", "on_ref": ["<sha>"]}.
+The commit checks then use those facts instead of git, and the config comes from the project.
 
 Reclassification (policy.json `stops`): a plan-approval gate marked needs=user is shown as
 needs=orchestrator unless the task's tags fall in a design bucket or its summary/options name design
@@ -36,7 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 KEYS = ["commit", "evidence", "kind", "needs", "options", "pr_url", "stage", "summary", "version"]
-KINDS = ("gate", "question", "blocked", "done", "screen_request")
+KINDS = ("gate", "question", "blocked", "done", "screen_request", "host_request")
 STAGES = ("plan", "refine", "fracture", "singletonize", "loss_check", "sequencing",
           "implementing", "testing", "staging", "review_gate", "finalization", "complete")
 NEEDS = ("orchestrator", "user")
@@ -53,8 +56,10 @@ def validate(rec):
     tests/test_stop.py checks the two agree."""
     if not isinstance(rec, dict):
         return "not an object"
-    if sorted(rec) != KEYS:
-        return "fields are not exactly the nine of version 1"
+    host = rec.get("kind") == "host_request"
+    if sorted(rec) != (sorted(KEYS + ["resource"]) if host else KEYS):
+        return ("host_request needs the nine fields of version 1 plus resource" if host
+                else "fields are not exactly the nine of version 1")
     if rec["version"] != 1 or isinstance(rec["version"], bool):
         return "version is not 1"
     if rec["kind"] not in KINDS:
@@ -85,6 +90,8 @@ def validate(rec):
         return "done needs orchestrator, no options and a PR"
     if rec["kind"] == "screen_request" and rec["needs"] != "orchestrator":
         return "screen_request needs orchestrator"
+    if host and not (rec["needs"] == "orchestrator" and _text(rec["resource"])):
+        return "host_request needs orchestrator and a resource"
     if rec["kind"] == "gate" and rec["stage"] == "review_gate" and rec["needs"] != "user":
         return "review_gate gate needs user"
     return None
@@ -123,12 +130,20 @@ def git(worktree, *args):
 RANK = {s: i for i, s in enumerate(STAGES)}
 
 
-def stale(rec, worktree, state):
+def stale(rec, worktree, state, facts=None):
     """None if the record matches the worktree now, else why not."""
     if rec["kind"] == "done":
-        code, _ = git(worktree, "merge-base", "--is-ancestor", rec["commit"], config.load(worktree).integration_ref)
-        return None if code == 0 else "done not verified: commit not on the integration ref"
-    code, head = git(worktree, "rev-parse", "HEAD")
+        if facts is not None:
+            on_ref = rec["commit"] in facts.get("on_ref", [])
+        else:
+            code, _ = git(worktree, "merge-base", "--is-ancestor", rec["commit"], config.load(worktree).integration_ref)
+            on_ref = code == 0
+        return None if on_ref else "done not verified: commit not on the integration ref"
+    if facts is not None:
+        head = facts.get("head") or ""
+        code = 0 if head else 1
+    else:
+        code, head = git(worktree, "rev-parse", "HEAD")
     if code != 0:
         return "no HEAD"
     if head != rec["commit"]:
@@ -193,9 +208,9 @@ def clean(s, n):
 
 # ------------------------------------------------------------- read
 
-def read(worktree, task, state_file=None, pane=None, pol=None, lookup=None):
+def read(worktree, task, state_file=None, pane=None, pol=None, lookup=None, facts=None):
     if pol is None:
-        pol = json.loads(portable.read_text(config.load(worktree).routing_policy))
+        pol = json.loads(portable.read_text(config.load(None if facts is not None else worktree).routing_policy))
     out = {"status": "unknown", "task": int(task), "path": None}
     path, why = find(worktree, task, state_file)
     state = None
@@ -221,7 +236,7 @@ def read(worktree, task, state_file=None, pane=None, pol=None, lookup=None):
             if bad:
                 why = f"invalid: {bad}"
             else:
-                old = stale(rec, worktree, state)
+                old = stale(rec, worktree, state, facts)
                 why = f"stale: {old}" if old else None
         if not why:
             needs, reason = classify_needs(rec, task, pol, lookup)
@@ -273,7 +288,7 @@ def main(argv):
         print(__doc__)
         return 0
     if len(argv) < 3 or argv[0] != "read":
-        print("usage: stop.py read <worktree> <task> [--state F] [--out F] [--json] < pane", file=sys.stderr)
+        print("usage: stop.py read <worktree> <task> [--state F] [--out F] [--facts F] [--json] < pane", file=sys.stderr)
         return 2
     opt = {}
     rest = argv[3:]
@@ -281,12 +296,13 @@ def main(argv):
     while i < len(rest):
         if rest[i] == "--json":
             opt["json"] = True
-        elif rest[i] in ("--state", "--out"):
+        elif rest[i] in ("--state", "--out", "--facts"):
             opt[rest[i][2:]] = rest[i + 1]
             i += 1
         i += 1
     pane = None if sys.stdin.isatty() else sys.stdin.read()
-    r = read(argv[1], argv[2], opt.get("state") or None, pane)
+    facts = portable.read_json(opt["facts"]) if opt.get("facts") else None
+    r = read(argv[1], argv[2], opt.get("state") or None, pane, facts=facts)
     if opt.get("out"):
         write_out(opt["out"], r)
     print(json.dumps(r, ensure_ascii=False) if opt.get("json") else fragment(r))

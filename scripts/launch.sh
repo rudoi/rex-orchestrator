@@ -1,6 +1,7 @@
 #!/bin/bash
 # Make sure a worker pane runs the wanted provider, launching it from a bare shell when needed.
-# Usage: launch.sh <session> <block> <provider> <model> <effort> [--worktree PATH] [--dry-run]
+# Usage: launch.sh <session> <block> <provider> <model> <effort> [--worktree PATH] [--server SERVER] [--dry-run]
+#   --server: the Rex server of a worker on another machine (rex -S).
 #   Reads the pane's foreground program from Rex (`rex block call process`), not the screen.
 #   - the provider is in the foreground: exit 0, nothing sent.
 #   - a shell is in the foreground: type the launch command, get past the startup notices and wait
@@ -18,21 +19,23 @@ case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 [ $# -ge 5 ] || { usage >&2; exit 2; }
 . "$HERE/portable.sh"
 S=$1 BLK=$2 PROV=$3 MODEL=$4 EFFORT=$5; shift 5
-WTP="" DRY=0
+WTP="" DRY=0 SRV=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --worktree) WTP=${2:?--worktree needs a path}; shift 2 ;;
+    --server) SRV=${2:?--server needs a server}; shift 2 ;;
     --dry-run) DRY=1; shift ;;
     *) echo "launch.sh: unknown option $1" >&2; exit 2 ;;
   esac
 done
+if [ -n "$SRV" ]; then RX() { timeout "${ORCH_REMOTE_TIMEOUT:-60}" rex -S "$SRV" "$@"; }; else RX() { rex "$@"; }; fi
 DRIVER=$("$ORCH_PYTHON" "$HERE/config.py" driver "$PROV") || exit 2
 case "$DRIVER" in claude|codex|agy) ;; *) echo "launch.sh: $PROV has no CLI driver" >&2; exit 2 ;; esac
 MAIN_GIT=$(git -C "${WTP:-.}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || MAIN_GIT=""
 
 fg_name() {  # LAUNCH_FG overrides the Rex query (tests)
   local name=${LAUNCH_FG:-}
-  [ -n "$name" ] || name=$(rex block call -s "$S" -b "$BLK" process '{}' 2>/dev/null |
+  [ -n "$name" ] || name=$(RX block call -s "$S" -b "$BLK" process '{}' 2>/dev/null |
     jq -r '(.foreground // .child // {}) | (.argv0 // .name // "")')
   # A login shell is "-zsh"; Windows reports a full path with an extension.
   name=${name##*[/\\]}; name=${name%.[Ee][Xx][Ee]}; name=${name#-}
@@ -41,8 +44,8 @@ fg_name() {  # LAUNCH_FG overrides the Rex query (tests)
   if [ -n "$ORCH_WINDOWS" ] && [ "$name" = node ] && [ "$DRIVER" = codex ]; then name=codex; fi
   printf '%s\n' "$name"
 }
-key() { rex send-key -s "$S" -b "$BLK" "$1"; }
-bottom() { rex capture -s "$S" -b "$BLK" --trim 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 14; }
+key() { RX send-key -s "$S" -b "$BLK" "$1"; }
+bottom() { RX capture -s "$S" -b "$BLK" --trim 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 14; }
 
 style=sh
 case "$(fg_name)" in
@@ -99,7 +102,7 @@ done
 CMD="${CMD% }${CODEX_SET:+ $CODEX_SET}"
 if [ "$DRY" = 1 ]; then echo "DRY: launch in $BLK: $CMD"; exit 0; fi
 TRUST=$("$ORCH_PYTHON" "$HERE/config.py" trust_workers) || exit 2
-rex send --submit -s "$S" -b "$BLK" "$CMD" || exit 4
+RX send --submit -s "$S" -b "$BLK" "$CMD" || exit 4
 
 ask() { echo "launch.sh: $PROV asks: $1. Answer it in the pane, then run this again" >&2; exit 5; }
 end=$((SECONDS + 90))

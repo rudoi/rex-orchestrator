@@ -241,6 +241,52 @@ def rule(label, w, color=B):
     return f"{D}─{N} {color}{label}{N} {D}{'─' * tail}{N}"
 
 
+def hosts_lines(state, w, sec):
+    """HOSTS: each machine's budget use, holds and screens, from hosts.json and the latest
+    remote mirror. Read-only and probe-free; shown only when a machine other than this one is
+    configured or something is held."""
+    try:
+        settings = config.load()
+    except Exception:
+        return []
+    try:
+        with open(os.path.join(state, "hosts.json"), encoding="utf-8") as f:
+            led = json.load(f)
+    except (OSError, ValueError):
+        led = {}
+    labels = list(settings.hosts)
+    if len(labels) < 2 and not any(e.get("holds") or e.get("screens") for e in led.values()):
+        return []
+    out = sec("HOSTS", w)
+    for label in labels:
+        spec = settings.hosts[label]
+        entry = led.get(label, {})
+        holds, screens = entry.get("holds", []), entry.get("screens", [])
+        seen, bad = {}, ""
+        if label != config.LOCAL:
+            try:
+                with open(os.path.join(state, "remote", label, "meta.json"), encoding="utf-8-sig") as f:
+                    seen = json.load(f).get("resources", {})
+            except (OSError, ValueError):
+                pass
+            if os.path.exists(os.path.join(state, "remote", label + ".error")):
+                bad = f" {R}unreachable{N}"
+        cap = spec["budget"]["capacity"]
+        used = 0
+        for name, res in spec["budget"]["resources"].items():
+            held = sum(1 for h in holds if h.get("resource") == name)
+            used += res.get("cost", 1) * max(held, seen.get(name, {}).get("count", 0))
+        budget = f"{used}/{cap}" if cap is not None else "no budget"
+        scr = f"screen {len(screens)}/{spec['screens']}"
+        out.append(f" {B}{clip(label, 12)}{N} {D}{budget} · {scr}{N}{bad}")
+        items = [f"{h['wt']} {h['resource']}" + (f" #{h['task']}" if h.get("task") else "") for h in holds]
+        items += [f"{s_['wt']} screen" + (f" #{s_['task']}" if s_.get("task") else "") for s_ in screens]
+        items += [f"{k} x{v['count']} running" for k, v in seen.items() if v.get("count")]
+        for it in items:
+            out.append(f"   {D}•{N} {clip(it, w - 5)}")
+    return out
+
+
 def draw(state, w, compact=0):
     narrow = w < 48
     out = []
@@ -317,6 +363,8 @@ def draw(state, w, compact=0):
         lines = wrap(x, w - 3, 1 if compact else 2)
         out.append(f" {D}•{N} {lines[0]}")
         out += [f"   {y}" for y in lines[1:]]
+
+    out += hosts_lines(state, w, sec)
 
     needs = [plain(x) for x in section(state, "Needs you")]
     for r in rows:  # a worker's typed stop asking for user, unless STATE already lists the task

@@ -323,3 +323,64 @@ def test_loop_honours_max_secs(env):
     p = subprocess.run([BASH, TABS, "sess", str(env["state"] / "assign.txt")], capture_output=True, text=True,
                        encoding="utf-8", env=e, timeout=300)
     assert p.returncode == 0, p.stderr
+
+
+# ------------------------------------------------------------- a worker on another machine
+
+FAKE_REMOTE_REX = r"""#!/bin/bash
+srv=""
+if [ "$1" = -S ]; then srv=$2; shift 2; fi
+echo "${srv:-local} $*" >> "$FAKE_DIR/rexcalls"
+if [ -n "$srv" ] && [ -f "$FAKE_DIR/down" ]; then exit 1; fi
+case "$1 $2" in
+  "block call") echo '{"foreground":{"argv0":"claude"}}' ;;
+  "window rename") ;;
+  *) [ "$1" = capture ] && printf '…\n? for shortcuts\n' ;;
+esac
+exit 0
+"""
+
+
+@pytest.fixture
+def remote(env):
+    (env["tmp"] / "bin" / "rex").write_text(FAKE_REMOTE_REX, encoding="utf-8")
+    cfg = env["tmp"] / "config.json"
+    cfg.write_text(json.dumps({
+        "worker_session": "sess",
+        "worktrees": [str(env["wt"]), {"path": "D:/far/wt2", "host": "box"}],
+        "hosts": {"box": {"server": "box.example", "worker_session": "far"}},
+    }), encoding="utf-8")
+    env["env"]["ORCH_CONFIG"] = str(cfg)
+    sha = "c" * 40
+    mirror = env["state"] / "remote" / "box"
+    plan = mirror / "tree" / "wt2" / "plans" / "22-Remote"
+    plan.mkdir(parents=True)
+    (plan / "WORKFLOW_STATE.json").write_text(json.dumps({"work_number": "22", "stage": "plan", "branch": "llm/r"}), encoding="utf-8")
+    (plan / "STOP.json").write_text(json.dumps({
+        "version": 1, "kind": "host_request", "stage": "implementing", "summary": "Need a build slot.",
+        "options": [], "needs": "orchestrator", "evidence": [], "commit": sha, "pr_url": None, "resource": "build"}), encoding="utf-8")
+    import time as _t
+    (mirror / "meta.json").write_text(json.dumps({
+        "version": 1, "at": _t.strftime("%Y-%m-%dT%H:%M:%SZ", _t.gmtime()),
+        "worktrees": {"wt2": {"exists": True, "branch": "llm/r", "head": sha, "on_ref": []}}, "resources": {}}), encoding="utf-8")
+    (env["state"] / "assign.txt").write_text("wf D:/far/wt2 22 window-r pane-r remote work\n", encoding="utf-8")
+    return env
+
+
+def test_remote_row_reads_the_mirror_and_its_host_session(remote):
+    lines = run(remote)
+    assert len(lines) == 1, lines
+    line = lines[0]
+    assert line.split()[1:3] == ["wt2", "22"]
+    assert "✋" in line and "stop=host_request" in line and "unreachable" not in line
+    calls = (remote["tmp"] / "rexcalls").read_text(encoding="utf-8")
+    assert "box.example capture -s far -b pane-r" in calls
+    assert not any(c.startswith("local capture") for c in calls.splitlines())
+
+
+def test_unreachable_host_keeps_the_last_mirror(remote):
+    (remote["tmp"] / "down").write_text("", encoding="utf-8")
+    remote["env"]["TABS_REMOTE_MAX_AGE"] = "0"
+    lines = run(remote)
+    assert len(lines) == 1 and "unreachable" in lines[0], lines
+    assert "stop=host_request" in lines[0]

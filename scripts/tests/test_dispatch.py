@@ -159,3 +159,20 @@ def test_side_line_is_not_the_worktrees_own(env):
     assert p.returncode == 0 and "-b pane-bs /clear" in p.stdout, p.stderr
     p = run(env, "worker-b", "14", "claude", "opus", "high", str(ctx), "--dry-run", "--side", "worker-a")
     assert p.returncode == 2 and "belongs to /tmp/wts/worker-a" in p.stderr
+
+
+def test_remote_worker_goes_through_its_host_and_hears_the_budget(env):
+    d, ctx = env
+    (d / "config.json").write_text(json.dumps({
+        "worker_session": "session-abc",
+        "worktrees": ["worker-b", {"path": "D:/far/worker-r", "host": "box"}],
+        "hosts": {"box": {"server": "box.example", "worker_session": "far-workers",
+                          "budget": {"capacity": 2, "resources": {"build": {"cost": 2, "processes": ["compiler"]}}}}},
+    }), encoding="utf-8")
+    (d / "worker-r_ids.txt").write_text("window-wr pane-br\n", encoding="utf-8")
+    p = run(env, "worker-r", "15", "claude", "opus", "high", str(ctx), "--dry-run")
+    assert p.returncode == 0, p.stderr
+    o = p.stdout
+    assert "rex -S box.example send --submit -s far-workers -b pane-br /clear" in o
+    assert "do not run task-tracker commands" in o
+    assert "kind host_request" in o and "build costs 2 (compiler)" in o

@@ -36,7 +36,7 @@ WAIT_SECS = 600  # backstop; codex shows 🔐 during long tool runs, so 90 s mis
 BLIP_SECS = 150  # brief busy signals preserve the idle timer
 OFFLINE_N = 3
 PARSE_ERR_N = 3
-WAKE_KINDS = {"gate", "question", "done", "blocked", "screen_request", "error"}
+WAKE_KINDS = {"gate", "question", "done", "blocked", "screen_request", "host_request", "error"}
 LINE_RE = re.compile(r"^CHANGE (\S+) (\d+) (\S+) (.*?) \| (.*)$")
 KIND_RE = re.compile(r"\bstop=([A-Za-z_]+)")
 NEEDS_RE = re.compile(r"\bneeds=(user|orchestrator)\b")

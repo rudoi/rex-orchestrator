@@ -6,9 +6,10 @@ def option:
 
 length == 1 and (.[0] |
   type == "object" and
-  keys == ["commit","evidence","kind","needs","options","pr_url","stage","summary","version"]
+  keys == (["commit","evidence","kind","needs","options","pr_url","stage","summary","version"]
+           + (if .kind == "host_request" then ["resource"] else [] end) | sort)
   and .version == 1
-  and (.kind | IN("gate","question","blocked","done","screen_request"))
+  and (.kind | IN("gate","question","blocked","done","screen_request","host_request"))
   and (.stage | IN("plan","refine","fracture","singletonize","loss_check","sequencing",
                    "implementing","testing","staging","review_gate","finalization","complete"))
   and (.summary | text)
@@ -21,6 +22,7 @@ length == 1 and (.[0] |
   and ((.kind == "done") == (.stage == "complete"))
   and (if .kind == "done" then .needs == "orchestrator" and .options == [] and .pr_url != null
        elif .kind == "screen_request" then .needs == "orchestrator"
+       elif .kind == "host_request" then .needs == "orchestrator" and (.resource | text)
        elif .kind == "gate" and .stage == "review_gate" then .needs == "user"
        else true end)
 )

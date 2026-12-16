@@ -79,12 +79,17 @@ BAD_CASES = {
     "screen for user": dict(GOOD, kind="screen_request"),
     "review gate for orch": dict(GOOD, stage="review_gate", needs="orchestrator"),
     "evidence blank": dict(GOOD, evidence=[""]),
+    "host without resource": dict(GOOD, kind="host_request", needs="orchestrator"),
+    "host blank resource": dict(GOOD, kind="host_request", needs="orchestrator", resource=" "),
+    "host for user": dict(GOOD, kind="host_request", resource="build"),
+    "resource on a gate": dict(GOOD, resource="build"),
 }
 GOOD_CASES = {
     "plan gate": GOOD,
     "done": dict(GOOD, kind="done", stage="complete", needs="orchestrator", options=[], pr_url="https://github.com/x/1"),
     "screen": dict(GOOD, kind="screen_request", needs="orchestrator", options=[]),
     "question free text": dict(GOOD, kind="question", stage="refine", options=[]),
+    "host": dict(GOOD, kind="host_request", needs="orchestrator", options=[], resource="build"),
 }
 
 
@@ -112,6 +117,19 @@ def test_python_validator_matches_canonical_jq(name, jq_validator, tmp_path):
     f.write_text(json.dumps(record), encoding="utf-8")
     jq_ok = subprocess.run(["jq", "-esf", str(jq_validator), str(f)], capture_output=True).returncode == 0
     assert jq_ok == (S.validate(record) is None)
+
+
+# ------------------------------------------------------------- facts from a remote probe
+
+def test_facts_replace_git_for_remote_worktrees(tmp_path):
+    """A remote worktree's mirror is not a checkout: the probe's head and on_ref decide."""
+    sha = "a" * 40
+    r = rec(sha)
+    assert not S.stale(r, str(tmp_path), None, facts={"head": sha, "on_ref": []})
+    assert S.stale(r, str(tmp_path), None, facts={"head": "b" * 40, "on_ref": []})
+    done = dict(r, kind="done", stage="complete", needs="orchestrator", options=[], pr_url="https://x/1")
+    assert S.stale(done, str(tmp_path), None, facts={"head": sha, "on_ref": []})
+    assert not S.stale(done, str(tmp_path), None, facts={"head": "b" * 40, "on_ref": [sha]})
 
 
 # ------------------------------------------------------------- locating
