@@ -32,6 +32,11 @@
 #   check, every re-armed watcher left one more loop polling Rex. TABS_MAX_SECS also caps its lifetime.
 # Ledger: every stage transition, provider switch and model/effort change is appended to ledger.jsonl
 # beside the assignments file (one JSON object per line). ledger.sh annotates and reports.
+# Workers on other hosts (config "hosts"): their pane calls go over rex -S to the host's worker
+#   session, and their state and stop files are read from the host's mirror (remote.sh snapshot,
+#   reused for TABS_REMOTE_MAX_AGE seconds, default 30). An unreachable host keeps its last mirror
+#   and adds "unreachable" to the CHANGE line. The task backend only knows this machine, so a remote
+#   worker's turn state is read from its pane footer.
 case "${1:-}" in -h|--help) echo 'Usage: tabs.sh <rex-session> <assignments-file>'; exit ;; esac
 S="${1:?usage: tabs.sh <rex-session-id> <assignments-file>}"
 ASSIGN="${2:?usage: tabs.sh <rex-session-id> <assignments-file>}"
@@ -43,11 +48,19 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PROVIDERS=$("$ORCH_PYTHON" "$HERE/config.py" providers) || exit
 REQUIRE_WORKFLOW=$("$ORCH_PYTHON" "$HERE/config.py" require_workflow) || exit
 GRACE=${TABS_GRACE:-3}
+WORKERS=$("$ORCH_PYTHON" "$HERE/config.py" workers 2>/dev/null) || WORKERS=""
+
+# Per row: RS = the worker's Rex session, RSRV = its host's server (empty for this machine).
+RS=$S RSRV=""
+RX() {
+  if [ -n "$RSRV" ]; then timeout "${ORCH_REMOTE_TIMEOUT:-60}" rex -S "$RSRV" "$@"; else rex "$@"; fi
+}
+declare -A MIRROR_OF MIRROR_OK   # per pass: host -> mirror dir, and whether this pass's probe worked
 
 # Which agent runs in the pane: claude | codex | agy | none (a bare shell).
 provider_of() {
   local p
-  p=$(rex block call -s "$S" -b "$1" process 2>/dev/null | jq -r '.foreground.argv0 // .child.argv0 // ""')
+  p=$(RX block call -s "$RS" -b "$1" process 2>/dev/null | jq -r '.foreground.argv0 // .child.argv0 // ""')
   # Windows reports a full path with backslashes and an extension: C:\...\claude.exe
   p=${p##*[/\\]}; p=${p%.[Ee][Xx][Ee]}
   case "$p" in claude) echo claude ;; codex|codex-*) echo codex ;; agy|antigravity*) echo agy ;; *) echo none ;; esac
@@ -58,7 +71,7 @@ provider_of() {
 # only while its "◐ medium · /effort" hint shows; its model comes from the dispatch instead.
 model_of() {  # $1 block, $2 provider
   local foot m e
-  foot=$(rex capture -s "$S" -b "$1" --trim 2>/dev/null | tail -n 6)
+  foot=$(RX capture -s "$RS" -b "$1" --trim 2>/dev/null | tail -n 6)
   case "$2" in
     codex)
       m=$(sed -nE 's/^[[:space:]]*([A-Za-z0-9.-]+) (minimal|low|medium|high|xhigh) · .*/\1 \2/p' <<<"$foot" | tail -1)
@@ -102,7 +115,8 @@ glyph() {
 find_state() {
   local dir=$1 id=$2 br f n
   : > "$LAST/.states"
-  br=$(git -C "$dir" --no-optional-locks branch --show-current 2>/dev/null)
+  if [ -n "$RSRV" ]; then br=$RBRANCH   # a mirror has no git: the probe read the branch
+  else br=$(git -C "$dir" --no-optional-locks branch --show-current 2>/dev/null); fi
   { find "$dir/plans" -name WORKFLOW_STATE.json -not -path '*/archive/*' 2>/dev/null
     [ -f "$dir/WORKFLOW_STATE.json" ] && echo "$dir/WORKFLOW_STATE.json"; } > "$LAST/.found"
   [ -s "$LAST/.found" ] || return
@@ -260,24 +274,44 @@ pass=0
 WATCH_PARENT=$PPID   # 1 when started detached: nothing to watch
 DEADLINE=${TABS_MAX_SECS:+$((SECONDS + TABS_MAX_SECS))}
 while true; do
-  # Query the task backend from an assigned worktree for repository-scoped status.
+  # Query the task backend from an assigned worktree for repository-scoped status
+  # (tasks.py maps a remote worker's path to its local stand-in).
   # A side tab's folder may lie outside the repository, so prefer a line without a name.
   paths=$(tr -d '\r' < "$ASSIGN" | awk '$1=="wf"||$1=="task"{ x=$2; gsub(/\\/,"/",x); sub(/\/$/,"",x)
     named=sub(/^[A-Za-z0-9][A-Za-z0-9_-]*=/,"",x); print (named ? "side" : "own"), x }')
   wt0=$(sort -s -k1,1 <<<"$paths" | awk '{print $2; exit}')
   status=$("$ORCH_PYTHON" "$HERE/tasks.py" --repo "${wt0:-.}" status 2>/dev/null) || status='{"worktrees":[]}'
+  MIRROR_OF=() MIRROR_OK=()
   while read -r mode dir id win blk desc; do
     case "$mode" in wf|task) ;; *) continue ;; esac
     dir=${dir//\\//}; dir=${dir%/}; side=""
     if [[ "$dir" =~ ^([A-Za-z0-9][A-Za-z0-9_-]*)=(.+)$ ]]; then side=${BASH_REMATCH[1]}; dir=${BASH_REMATCH[2]}; fi
     wt=${side:-${dir##*/}}
-    [ -z "$REQUIRE_WORKFLOW" ] || check_workflow "$dir" "$id"
     prog=""
     sf=""
     result=""
+    host=$(awk -F'\t' -v n="$wt" '$1==n { print $2; exit }' <<<"$WORKERS")
+    RS=$S RSRV="" RBRANCH="" facts="" reach=""
+    rdir=$dir   # where this row's state and stop files are read
+    if [ -n "$host" ] && [ "$host" != local ]; then
+      RSRV=$("$ORCH_PYTHON" "$HERE/config.py" server "$host")
+      RS=$("$ORCH_PYTHON" "$HERE/config.py" session "$host")
+      if [ -z "${MIRROR_OF[$host]+x}" ]; then
+        rc=0; m=$("$HERE/remote.sh" snapshot "$host" --max-age "${TABS_REMOTE_MAX_AGE:-30}" --tag tabs) || rc=$?
+        MIRROR_OF[$host]=$m; MIRROR_OK[$host]=$([ $rc = 0 ] && echo 1 || echo 0)
+      fi
+      [ "${MIRROR_OK[$host]}" = 1 ] || reach=" unreachable"
+      rdir="${MIRROR_OF[$host]:-$LAST/none}/tree/$wt"
+      meta="${MIRROR_OF[$host]:-$LAST/none}/meta.json"
+      RBRANCH=$(jq -r --arg n "$wt" '.worktrees[$n].branch // ""' "$meta" 2>/dev/null)
+      facts="$LAST/$wt.facts.json"
+      jq -c --arg n "$wt" '.worktrees[$n] // {} | {head: (.head // ""), on_ref: (.on_ref // [])}' "$meta" > "$facts" 2>/dev/null ||
+        echo '{"head":"","on_ref":[]}' > "$facts"
+    fi
+    [ -z "$REQUIRE_WORKFLOW" ] || check_workflow "$rdir" "$id"
     if [ "$mode" = wf ]; then
-      IFS=$'\x1f' read -r stage prog sf <<<"$(wf_stage "$dir" "$id" "$wt")"
-      check_copies "$dir" "$id"
+      IFS=$'\x1f' read -r stage prog sf <<<"$(wf_stage "$rdir" "$id" "$wt")"
+      check_copies "$rdir" "$id"
     else
       stage=task
     fi
@@ -287,13 +321,14 @@ while true; do
     # from their own pane below.
     if [ -n "$side" ] || [ "$(awk -v d="$dir" '$2==d{n++} END{print n+0}' <<<"$paths")" -gt 1 ]; then turn_state=offline; fi
     prov=$(provider_of "$blk")
-    # agy fires no task-backend hooks, so its pane footer is the better signal. An unrecognized
-    # footer keeps the backend's state when it has one.
-    if [ "$prov" = agy ]; then
-      foot=$(rex capture -s "$S" -b "$blk" --trim 2>/dev/null | tail -n 12)
+    # agy fires no task-backend hooks, so its pane footer is the better signal. So is the footer of any
+    # agent on another host whose backend state is missing (the backend's hooks only see this machine).
+    # An unrecognized footer keeps the backend's state when it has one.
+    if [ "$prov" = agy ] || { [ -n "$RSRV" ] && { [ -z "$turn_state" ] || [ "$turn_state" = offline ]; }; }; then
+      foot=$(RX capture -s "$RS" -b "$blk" --trim 2>/dev/null | tail -n 12)
       # A permission prompt also shows "esc to cancel", so look for the prompt first.
       if grep -qE '↑/↓ Navigate|Allow [a-z ]+\?|Do you want to' <<<"$foot"; then turn_state=waiting
-      elif grep -q 'esc to cancel' <<<"$(tail -n 3 <<<"$foot")"; then turn_state=busy
+      elif grep -qE 'esc to (cancel|interrupt)' <<<"$(tail -n 3 <<<"$foot")"; then turn_state=busy
       # A background command still running: "● [hh:mm:ss] <cmd> running" and "N task(s)".
       elif grep -qE '^ *● \[[0-9:]+\] .* running$' <<<"$foot" && grep -qE '[0-9]+ task\(s\)' <<<"$foot"; then turn_state=busy
       elif grep -q 'for shortcuts' <<<"$(tail -n 3 <<<"$foot")"; then turn_state=idle
@@ -302,7 +337,7 @@ while true; do
     # The backend reads offline when a provider's hooks are off. Rex knows what the pane runs, so
     # read a live provider's footer. Only a pane back at a shell (or unreadable) is offline.
     if [ "$turn_state" = offline ] && { [ "$prov" = claude ] || [ "$prov" = codex ]; }; then
-      foot=$(rex capture -s "$S" -b "$blk" --trim 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 8)
+      foot=$(RX capture -s "$RS" -b "$blk" --trim 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 8)
       if grep -q 'esc to interrupt' <<<"$foot"; then turn_state=busy
       elif grep -qE 'to answer|enter submit|Allow [a-z ]+\?|Do you want to' <<<"$foot"; then turn_state=waiting
       elif grep -qE 'for shortcuts|^❯|^›' <<<"$foot"; then turn_state=idle
@@ -313,7 +348,7 @@ while true; do
       case "$turn_state" in idle) flag="✋" ;; waiting) flag="🔐" ;; offline) flag="⛔" ;; esac
     fi
     # Codex asks side questions mid-turn without firing a hook; read them off the pane.
-    pane=$(rex capture -s "$S" -b "$blk" --trim 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 40)
+    pane=$(RX capture -s "$RS" -b "$blk" --trim 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 40)
     # A live spinner is fresher than the backend's last waiting or idle signal.
     if { [ "$prov" = codex ] || [ "$prov" = claude ]; } && { [ "$turn_state" = waiting ] || [ "$turn_state" = idle ]; } \
         && tail -n 8 <<<"$pane" | grep -q 'esc to interrupt' \
@@ -334,8 +369,9 @@ while true; do
     # STOP is left over from before it continued.
     stopfrag=""
     if [ -n "$flag" ] || { [ "$turn_state" != busy ] && { [ -f "${sf%/*}/STOP.json" ] ||
-        compgen -G "$dir/plans/*-*/STOP.json" >/dev/null; }; }; then
-      stopfrag=$("$ORCH_PYTHON" "$HERE/stop.py" read "$dir" "$id" --state "$sf" --out "$LAST/$wt.stop" <<<"$pane")
+        compgen -G "$rdir/plans/*-*/STOP.json" >/dev/null; }; }; then
+      stopfrag=$("$ORCH_PYTHON" "$HERE/stop.py" read "$rdir" "$id" --state "$sf" --out "$LAST/$wt.stop" \
+        ${facts:+--facts "$facts"} <<<"$pane")
     fi
     # A reader error is usually a file caught mid-write: keep the last fragment for GRACE passes.
     if [[ "$stopfrag" == "stop=unknown(reader error"* ]]; then
@@ -353,7 +389,7 @@ while true; do
       fi
     fi
     case "$stopfrag" in
-      stop=gate*|stop=screen_request*) flag="✋" ;;
+      stop=gate*|stop=screen_request*|stop=host_request*) flag="✋" ;;
       stop=question*) flag="❓" ;;
       stop=blocked*) flag="⛔" ;;
       stop=done*) flag="✋" ;;
@@ -391,15 +427,17 @@ while true; do
     title="$wt $id $(glyph "$stage")$prog$flag $desc"
     newtitle=0
     if [ "$(cat "$LAST/$wt" 2>/dev/null)" != "$title" ]; then
-      rex window rename -s "$S" "$win" "$title" >/dev/null 2>&1
+      RX window rename -s "$RS" "$win" "$title" >/dev/null 2>&1
       printf '%s' "$title" > "$LAST/$wt"
       newtitle=1
     fi
-    if [ "$newtitle" = 1 ] || [ "$(cat "$LAST/$wt.stopfrag" 2>/dev/null)" != "$stopfrag" ]; then
-      echo "CHANGE $title | stage=$stage state=$turn_state${stopfrag:+ $stopfrag}"
+    if [ "$newtitle" = 1 ] || [ "$(cat "$LAST/$wt.stopfrag" 2>/dev/null)" != "$stopfrag" ] ||
+        [ "$(cat "$LAST/$wt.reach" 2>/dev/null)" != "$reach" ]; then
+      echo "CHANGE $title | stage=$stage state=$turn_state$reach${stopfrag:+ $stopfrag}"
     fi
     printf '%s' "$stopfrag" > "$LAST/$wt.stopfrag"
     echo "$win" > "$LAST/$wt.tab"
+    printf '%s' "$reach" > "$LAST/$wt.reach"
   done < <(tr -d '\r' < "$ASSIGN")   # tolerate CRLF from Windows editors
   reset_freed
   for mark in "$LAST"/*.started "$LAST"/*.finished "$LAST"/*.copies; do   # forget tasks that are no longer assigned

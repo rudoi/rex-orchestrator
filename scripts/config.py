@@ -4,7 +4,7 @@ import argparse
 from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 
@@ -13,6 +13,7 @@ CONFIG_NAME = ".rex-orchestrator.json"
 DRIVERS = ("claude", "codex", "agy")
 DEFAULT_PROVIDERS = {driver: driver for driver in DRIVERS}
 STATE_CONFIG = "config.json"
+LOCAL = "local"
 
 
 def assignment(field):
@@ -133,20 +134,101 @@ class Config:
         return providers
 
     @property
-    def worktrees(self):
-        paths = self.data.get("worktrees")
-        if paths is None:
+    def hosts(self):
+        """Machines by label. "local" is this machine and always exists; other hosts are Rex servers."""
+        hosts = self.data.get("hosts", {})
+        if not isinstance(hosts, dict):
+            raise ValueError("hosts must be an object keyed by host label")
+        out = {}
+        for label, spec in {LOCAL: {}, **hosts}.items():
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", label) or not isinstance(spec, dict):
+                raise ValueError(f"host {label!r}: labels are [A-Za-z0-9._-] and each host is an object")
+            budget = spec.get("budget", {})
+            capacity = budget.get("capacity")
+            resources = budget.get("resources", {})
+            if capacity is not None and (not isinstance(capacity, int) or capacity < 0):
+                raise ValueError(f"host {label}: budget.capacity must be a non-negative integer")
+            for name, res in resources.items():
+                if (not re.fullmatch(r"[a-z][a-z0-9_-]*", name) or not isinstance(res, dict)
+                        or not isinstance(res.get("cost", 1), int) or res.get("cost", 1) < 0
+                        or not all(isinstance(p, str) for p in res.get("processes", []))):
+                    raise ValueError(f"host {label}: resource {name!r} needs an integer cost and a list of process names")
+            screens = spec.get("screens", 1)
+            if not isinstance(screens, int) or screens < 0:
+                raise ValueError(f"host {label}: screens must be a non-negative integer")
+            out[label] = {
+                "server": "" if label == LOCAL else spec.get("server", label),
+                "worker_session": spec.get("worker_session", self.worker_session if label == LOCAL else ""),
+                "budget": {"capacity": capacity, "resources": resources},
+                "screens": screens,
+            }
+        return out
+
+    @property
+    def workers(self):
+        """(name, host, path) per configured worktree. A remote path is kept as written (it names a
+        directory on that host); a local one is resolved against the config file."""
+        entries = self.data.get("worktrees")
+        if entries is None:
             result = subprocess.run(
                 ["git", "-C", str(self.repo), "worktree", "list", "--porcelain", "-z"],
                 capture_output=True, text=True, encoding="utf-8", check=False,
             )
-            paths = [field.removeprefix("worktree ") for field in result.stdout.split("\0")
-                     if field.startswith("worktree ")]
-        worktrees = [self.resolve(p) for p in paths]
-        names = [p.name for p in worktrees]
-        if len(set(names)) != len(names) or any(any(c.isspace() for c in str(p)) for p in worktrees):
+            entries = [field.removeprefix("worktree ") for field in result.stdout.split("\0")
+                       if field.startswith("worktree ")]
+        hosts = self.hosts
+        workers = []
+        for entry in entries:
+            if isinstance(entry, str):
+                host, raw = LOCAL, entry
+            elif isinstance(entry, dict) and isinstance(entry.get("path"), str):
+                host, raw = entry.get("host", LOCAL), entry["path"]
+            else:
+                raise ValueError("each worktree is a path or an object with path and optional host")
+            if host not in hosts:
+                raise ValueError(f"worktree {raw}: unknown host {host!r}")
+            if host == LOCAL:
+                path = self.resolve(raw).as_posix()
+            else:
+                path = raw.replace("\\", "/").rstrip("/")
+            workers.append((PurePosixPath(path).name, host, path))
+        names = [w[0] for w in workers]
+        if len(set(names)) != len(names) or any(any(c.isspace() for c in w[2]) for w in workers):
             raise ValueError("worker paths must have unique basenames and contain no whitespace")
-        return worktrees
+        return workers
+
+    @property
+    def worktrees(self):
+        return [Path(p) if h == LOCAL else PurePosixPath(p) for _, h, p in self.workers]
+
+    def worker(self, name):
+        for w in self.workers:
+            if w[0] == name:
+                return w
+        raise ValueError(f"unknown worktree: {name}")
+
+    @property
+    def standin_dir(self):
+        return self.resolve(self.data.get("standin_dir", self.state_dir / "standins"))
+
+    def checkout_for(self, name, create=True):
+        """Where task commands for a worker run. A local worker's own checkout; for a worker on
+        another machine, a local stand-in named after it (a detached worktree with no checkout),
+        so a machine-local task backend sees the same worktree name."""
+        _, host, path = self.worker(name)
+        if host == LOCAL:
+            return Path(path)
+        standin = self.standin_dir / host / name
+        if not (standin / ".git").exists():
+            if not create:
+                raise ValueError(f"no stand-in for {name}; run: config.py standin {name}")
+            standin.parent.mkdir(parents=True, exist_ok=True)
+            result = subprocess.run(
+                ["git", "-C", str(self.repo), "worktree", "add", "--detach", "--no-checkout", str(standin)],
+                capture_output=True, text=True, encoding="utf-8", check=False)
+            if result.returncode != 0:
+                raise ValueError(f"cannot create stand-in for {name}: {result.stderr.strip()}")
+        return standin
 
 
 def load(repo=None):
@@ -183,8 +265,11 @@ def main():
         "repo", "path", "state_dir", "worker_session", "merge_rules", "routing_policy", "worktrees", "providers", "driver",
         "worker_args", "coordinator_args", "dispatch_note", "claude_default_model", "trust_workers",
         "require_workflow", "copy_guard_gb", "block_login_reads",
+        "hosts", "workers", "host", "server", "session", "standin", "integration_ref",
     ))
-    parser.add_argument("name", nargs="?", help="provider alias for driver, or CLI driver for worker_args and coordinator_args")
+    parser.add_argument("name", nargs="?",
+                        help="provider alias (driver), CLI driver (worker_args, coordinator_args), "
+                             "worktree basename (host, standin) or host label (server, session)")
     args = parser.parse_args()
     try:
         settings = load(args.repo)
@@ -198,6 +283,17 @@ def main():
             value = "1" if settings.data.get(args.key) is True else ""
         elif args.key in ("dispatch_note", "claude_default_model"):
             value = settings.data.get(args.key, "")
+        elif args.key == "workers":
+            value = ["\t".join(w) for w in settings.workers]   # name<TAB>host<TAB>path
+        elif args.key == "host":
+            value = settings.worker(args.name)[1]
+        elif args.key == "standin":   # create if needed; prints the checkout task commands use
+            value = settings.checkout_for(args.name)
+        elif args.key in ("server", "session"):
+            spec = settings.hosts.get(args.name)
+            if spec is None:
+                raise ValueError(f"unknown host: {args.name}")
+            value = spec["server" if args.key == "server" else "worker_session"]
         else:
             value = getattr(settings, args.key)
         if isinstance(value, dict):

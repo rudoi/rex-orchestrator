@@ -15,7 +15,8 @@
 # Usage: dispatch.sh --free NAME [--note TEXT] [--force] [--dry-run]
 #   The task in that worktree or side tab is over: marks it free in STATE.md, removes its assign.txt line and
 #   resets the tab's title to "NAME 💤". Safe to repeat. Refused (exit 3) while the worker works, unless --force.
-# Env: ORCH_STATE (state dir), S (Rex worker session; default: configured worker_session).
+# Env: ORCH_STATE (state dir), S (Rex worker session; default: configured worker_session, or the
+#      worker's host session for a worktree on another machine).
 # --dry-run prints every action and sends/writes nothing. Claim the task first (tasks.py claim).
 # A bare shell in the pane gets the provider launched first (launch.sh). Another provider or program
 # stops the dispatch: swap it first (providers.md).
@@ -115,9 +116,17 @@ if [ "$DRY" = 0 ] && { [ ! -f "$ASSIGN" ] || [ ! -f "$STATE_DIR/STATE.md" ]; }; 
   exit 1
 fi
 
-# Rex worker session
-S="${S:-$("$ORCH_PYTHON" "$HERE/config.py" worker_session)}"
-[ -n "$S" ] || { echo "dispatch.sh: set worker_session or S" >&2; exit 1; }
+# Rex worker session, on the worktree's own host
+HOST=$("$ORCH_PYTHON" "$HERE/config.py" host "$WT" 2>/dev/null) || HOST=local
+SRV=$("$ORCH_PYTHON" "$HERE/config.py" server "$HOST") || exit 2
+if [ -n "$SRV" ]; then
+  S="${S:-$("$ORCH_PYTHON" "$HERE/config.py" session "$HOST")}"
+  RX() { timeout "${ORCH_REMOTE_TIMEOUT:-60}" rex -S "$SRV" "$@"; }
+else
+  S="${S:-$("$ORCH_PYTHON" "$HERE/config.py" worker_session)}"
+  RX() { rex "$@"; }
+fi
+[ -n "$S" ] || { echo "dispatch.sh: set worker_session (or hosts.$HOST.worker_session) or S" >&2; exit 1; }
 
 # Window and block: current assign.txt line first, else <wt>_ids.txt
 LINE=$(line_of "$WT")
@@ -165,11 +174,14 @@ if [ -z "$DESC" ]; then
 fi
 
 run() {  # print in dry-run, else execute
-  if [ "$DRY" = 1 ]; then printf 'DRY: %s\n' "$*"; else "$@"; fi
+  if [ "$DRY" = 1 ]; then
+    if [ "$1" = RX ]; then shift; set -- rex ${SRV:+-S "$SRV"} "$@"; fi  # show the real command
+    printf 'DRY: %s\n' "$*"
+  else "$@"; fi
 }
 nap() { if [ "$DRY" = 1 ]; then echo "DRY: sleep $1"; else sleep "$1"; fi; }
-send() { run rex send --submit -s "$S" -b "$BLK" "$1" || exit; }
-key() { run rex send-key -s "$S" -b "$BLK" "$1" || exit; }
+send() { run RX send --submit -s "$S" -b "$BLK" "$1" || exit; }
+key() { run RX send-key -s "$S" -b "$BLK" "$1" || exit; }
 
 
 # codex /new drops any session-only model, so pick it in the /model menu. The menu wraps and
@@ -178,7 +190,7 @@ codex_label() { printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]'; }
 menu_pick() {  # step down until the highlighted numbered row contains $1 (max 12 steps)
   local i=0 row
   while [ $i -lt 12 ]; do
-    row=$(rex capture -s "$S" -b "$BLK" --trim | grep '›' | grep -E '[0-9]\. ' | tail -1)
+    row=$(RX capture -s "$S" -b "$BLK" --trim | grep '›' | grep -E '[0-9]\. ' | tail -1)
     row=$(printf '%s' "$row" | tr '[:upper:]' '[:lower:]')
     case "$row" in *"$1"*) return 0 ;; esac
     key down; sleep 0.5; i=$((i+1))
@@ -197,7 +209,7 @@ codex_model() {
 }
 
 # Make sure the provider runs in the pane (a Rex process query, not a screen scrape).
-lflags=(--worktree "$WTPATH"); [ "$DRY" = 0 ] || lflags+=(--dry-run)
+lflags=(--worktree "$WTPATH"); [ "$DRY" = 0 ] || lflags+=(--dry-run); [ -z "$SRV" ] || lflags+=(--server "$SRV")
 "$HERE/launch.sh" "$S" "$BLK" "$PROV" "$MODEL" "$EFFORT" "${lflags[@]}" || {
   echo "dispatch.sh: launch.sh failed; nothing sent" >&2; exit 1; }
 
@@ -213,6 +225,23 @@ else
 
 $CTXTEXT"
 fi
+# Machine rules: where task state lives, and the machine's shared budget, if it has one.
+HOSTNOTE=""
+if [ -n "$SRV" ]; then
+  HOSTNOTE="This worktree is on $HOST. The task tracker runs on the orchestrator's machine, not here: do not run task-tracker commands; report status in your stops and replies."
+fi
+BUDGET=$("$ORCH_PYTHON" "$HERE/config.py" hosts | jq -r --arg h "$HOST" '
+  .[$h].budget as $b | select($b.capacity != null and ($b.resources | length) > 0)
+  | "\($h) shares a budget of \($b.capacity) among its worktrees: " +
+    ([$b.resources | to_entries[] | "\(.key) costs \(.value.cost // 1)" +
+      (if (.value.processes // []) | length > 0 then " (\(.value.processes | join(", ")))" else "" end)] | join("; ")) + "."')
+if [ -n "$BUDGET" ]; then
+  HOSTNOTE="${HOSTNOTE:+$HOSTNOTE
+}$BUDGET Before starting any of these, publish STOP.json with kind host_request, needs orchestrator, and resource set to its name, then wait for the go-ahead. Stop it as soon as you are done and say RELEASE <resource> #$ID. A screen on this machine is requested the same way with kind screen_request."
+fi
+[ -n "$HOSTNOTE" ] && CTXTEXT="$CTXTEXT
+
+$HOSTNOTE"
 case "$DRIVER" in
   claude)
     send "/clear"; nap 3
@@ -256,7 +285,7 @@ fi
 # picker, so dispatch cannot set it; a mismatch means the trial label would be wrong).
 if [ "$DRY" != 1 ]; then
   sleep 4
-  shown=$(rex capture -s "$S" -b "$BLK" --trim 2>/dev/null | tail -n 6 | grep -i -o -E 'gpt-[0-9.]+-?[a-z ]+[a-z]+ (low|medium|high|xhigh)|opus|sonnet|haiku|gemini [0-9] [a-z]+' | tail -1)
+  shown=$(RX capture -s "$S" -b "$BLK" --trim 2>/dev/null | tail -n 6 | grep -i -o -E 'gpt-[0-9.]+-?[a-z ]+[a-z]+ (low|medium|high|xhigh)|opus|sonnet|haiku|gemini [0-9] [a-z]+' | tail -1)
   want=$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]' | sed 's/^gpt-//')
   # Claude's footer often names no model, and /model above has set it: only a different name is news.
   if { [ -n "$shown" ] || [ "$DRIVER" != claude ]; } && ! printf '%s' "$shown" | tr '[:upper:]' '[:lower:]' | grep -q -- "$want"; then

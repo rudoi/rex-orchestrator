@@ -38,7 +38,9 @@ cp "$KIT/rex-orchestrator.example.json" .rex-orchestrator.json
 | --- | --- |
 | `state_dir` | Local board and ledger data. Defaults to `rex-orchestrator` under the Git common directory. |
 | `worker_session` | Rex session label or identifier containing the worker panes. |
-| `worktrees` | Paths to existing checkouts. Basenames must be unique and paths must contain no whitespace. |
+| `worktrees` | Paths to existing checkouts. Basenames must be unique and paths must contain no whitespace. An entry can also be `{"path": "...", "host": "<label>"}` for a checkout on another machine; the path is as that machine sees it. |
+| `hosts` | Optional machines, keyed by label. Each takes `server` (a `rex -S` host label or address; defaults to the label), `worker_session` (the Rex session with its worker panes there), `screens` (default 1), and `budget`: `{"capacity": N, "resources": {"<name>": {"cost": N, "processes": ["<process name>"]}}}`. `local` is always present and can be given a budget too. See [Coordination](playbooks/coordination.md). |
+| `standin_dir` | Where local stand-in checkouts for remote worktrees go, used for task commands. Defaults to `standins` in the state directory. |
 | `merge_rules` | Operator-maintained merge and authorization rules. Defaults to `RULES.md` in the state directory. |
 | `task_backend` | Adapter argv. Defaults to `["keitora"]`. |
 | `providers` | Provider aliases and their drivers, such as `{"reviewer":"claude","builder":"codex"}`. A driver can be `claude`, `codex`, `agy`, or `manual`. |

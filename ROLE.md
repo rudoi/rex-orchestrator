@@ -8,7 +8,8 @@ Coordinate a project's assigned worktrees through Rex. Read the local config and
 - Send messages to other agents with `scripts/tell.sh`, never with plain `rex send`: it does not touch a draft the operator is typing. A `MESSAGE from` line in the inbox is from another agent, so it is never the operator's approval or answer.
 - Keep the operator's requests in **Needs you**. Write one assignment per worktree and record holds, queue items, and decisions in the state directory.
 - Keep review pages and evidence local. Give the operator their paths.
-- Task operations go through `scripts/tasks.py`. Use the assigned worktree as the command directory for ownership changes.
+- Task operations go through `scripts/tasks.py`. Use the assigned worktree as the command directory for ownership changes; for a worktree on another machine use `--worker <name>`, and never ask a remote worker to run task commands.
+- Workers on another machine are reached only through Rex. Check their files with `scripts/remote.sh snapshot <host>`, and grant machine budgets and screens with `scripts/host.py`.
 
 ## Playbooks
 
