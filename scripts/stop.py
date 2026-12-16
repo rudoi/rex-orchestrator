@@ -30,6 +30,7 @@ import portable
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -200,13 +201,19 @@ def read(worktree, task, state_file=None, pane=None, pol=None, lookup=None):
     state = None
     if state_file:
         try:
-            state = json.loads(portable.read_text(state_file))
-        except (OSError, json.JSONDecodeError):
+            state = portable.read_json(state_file)
+        except (OSError, ValueError):
             state = None
     if path:
         out["path"] = path
+        rec = None
         try:
-            rec = json.loads(portable.read_text(path))
+            rec = portable.read_json(path)
+        except (PermissionError, FileNotFoundError):
+            why = "missing"  # deleted, or still locked after retries (being written or replaced)
+        except (OSError, ValueError) as e:
+            why = f"invalid: {e.__class__.__name__}"
+        if rec is not None:
             # Workers may name the operator; everything after this line says "user".
             if isinstance(rec, dict) and config.load(worktree).is_operator(rec.get("needs")):
                 rec["needs"] = "user"
@@ -216,10 +223,6 @@ def read(worktree, task, state_file=None, pane=None, pol=None, lookup=None):
             else:
                 old = stale(rec, worktree, state)
                 why = f"stale: {old}" if old else None
-        except PermissionError:
-            why = "missing"  # still locked after retries (Windows: being written or replaced)
-        except (OSError, json.JSONDecodeError) as e:
-            why = f"invalid: {e.__class__.__name__}"
         if not why:
             needs, reason = classify_needs(rec, task, pol, lookup)
             rec_label = next((o["label"] for o in rec["options"] if o["recommended"]), None)
@@ -247,13 +250,18 @@ def fragment(r):
 
 def write_out(out, r):
     """The record for the board. Best effort: on Windows board.py may hold the file open past
-    the retries, and then the board keeps the previous record until the next pass."""
-    tmp = out + ".tmp"
+    the retries, and then the board keeps the previous record until the next pass. The temp
+    name is unique because two pollers (the watcher and wait_event.sh) can write the same out."""
+    tmp = None
     try:
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(out)),
+                                   prefix=os.path.basename(out) + ".", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             json.dump(r, f, ensure_ascii=False)
         portable.replace(tmp, out)
-    except PermissionError:
+    except OSError:
+        if tmp is None:
+            return
         try:
             os.remove(tmp)
         except OSError:
@@ -289,9 +297,6 @@ if __name__ == "__main__":
     portable.utf8_stdio()
     try:
         sys.exit(main(sys.argv[1:]))
-    except PermissionError:  # a file locked past the retries reads as not there yet
-        print("stop=unknown(missing)")
-        sys.exit(0)
     except Exception as e:  # noqa: BLE001 - the poller must never die on a bad stop
         print(f"stop=unknown(reader error: {e.__class__.__name__})")
         sys.exit(0)

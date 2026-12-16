@@ -139,3 +139,16 @@ def test_read_text_retries_sharing_violations(tmp_path, monkeypatch):
                         raising=False)
     with pytest.raises(PermissionError):
         portable.read_text(f, tries=2, delay=0)
+
+
+def test_read_json_waits_out_a_half_written_file(tmp_path):
+    import threading
+    f = tmp_path / "WORKFLOW_STATE.json"
+    f.write_text('{"stage": "pl', encoding="utf-8")  # a writer mid-rewrite
+    threading.Timer(0.1, lambda: f.write_text('{"stage": "plan"}', encoding="utf-8")).start()
+    assert portable.read_json(f) == {"stage": "plan"}
+    f.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError):
+        portable.read_json(f, tries=2, delay=0)
+    with pytest.raises(FileNotFoundError):
+        portable.read_json(tmp_path / "gone.json", tries=2, delay=0)
