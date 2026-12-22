@@ -98,8 +98,8 @@ You can also skip the install and point `KIT` at the clone.
 
 Known limits on Windows:
 
-- `heavy_cargo.sh` needs `flock`, which Git for Windows does not include.
-- `launch.sh` and `restart_self.sh` have not been tested on Windows.
+- CI runs the tests on Windows with a fake Rex. `launch.sh`, `restart_self.sh`, and the Watch pane have not been tried in real Rex panes there.
+- Rex starts pane commands natively, so run `restart_self.sh` through Git Bash: `rex split ... -- "C:/Program Files/Git/bin/bash.exe" scripts/restart_self.sh ...`.
 - Codex installed through npm runs as `node.exe`, so Rex reports `node` for its pane. `tabs.sh` and `survey.sh` then cannot tell that the pane runs Codex: the ledger keeps the previous provider, and the Codex pane checks are skipped. A Codex install that runs as `codex.exe` is recognized. Claude Code (`claude.exe`) and Antigravity (`agy.exe`) are recognized.
 - `quota_snapshot.py` reads Antigravity through its CLI on Windows. Its Claude and Codex readers drive temporary Rex tabs and have not been tested on Windows.
 - `focuser.ps1` uses `SetForegroundWindow`. Windows can refuse it while another app holds the foreground, and the window then flashes in the taskbar instead.
@@ -107,9 +107,9 @@ Known limits on Windows:
 ## Quick start
 
 1. Open a Rex session for workers and start an agent in each existing worktree. Set `worker_session` to that session label.
-2. In the project's main checkout, run `"$KIT/scripts/orch.sh" up`. It opens the coordinator and board and seeds the local state files, including an empty routing ledger. Edit the configured merge rules before dispatching repository changes.
+2. In the project's main checkout, run `"$KIT/scripts/orch.sh" up`. It opens the coordinator, the board and the watcher, and seeds the local state files, including an empty routing ledger. Edit the configured merge rules before dispatching repository changes.
 3. From the project checkout run `"$KIT/scripts/survey.sh"`. Choose an idle worker, run `"$KIT/scripts/tasks.py" list`, then claim the task with `"$KIT/scripts/tasks.py" --repo "$WORKER_PATH" claim "$TASK_ID"`.
-4. Follow the [dispatch playbook](playbooks/dispatch.md) to record the pane IDs and preview a plain task. Start the [watcher](playbooks/tabs.md) to see the worker's progress and gates. Finish the task with the adapter after checking the result.
+4. Follow the [dispatch playbook](playbooks/dispatch.md) to record the pane IDs and preview a plain task. Check the [Watch pane](playbooks/tabs.md) to see the worker's progress and gates. Finish the task with the adapter after checking the result.
 
 Plain prompts work with any project. For staged dispatch, add a worker workflow to your project and implement the [STOP.json protocol](docs/worker-stops.md).
 

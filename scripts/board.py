@@ -20,6 +20,8 @@ Usage: board.py [state-dir] [--once] [--width N]
 """
 import os
 import config
+import inbox
+import watcher
 import portable
 import re
 import shutil
@@ -257,6 +259,13 @@ def draw(state, w, compact=0):
         out.append(f"{B}ORCHESTRATOR{N}  {D}{time.strftime('%a %H:%M:%S')}  {os.path.basename(state)}{N}"
                    f"   {poll} {D}poller{N}  {quota_on} {D}quota loop{N}")
 
+    watch = inbox.health(state)
+    if watcher.coordinator(state) and (not watch or watch["age"] > inbox.STALE_SECS):
+        out.append(f"{R}{clip('WATCHER STOPPED: reopening it', w)}{N}")
+    elif watch and watch.get("unread"):
+        held = f" ({watch['held']})" if watch.get("held") else ""
+        out.append(f"{Y}{clip(str(watch['unread']) + ' events waiting' + held, w)}{N}")
+
     rows = assignments(state)
     out += sec(f"WORK {len(rows)}", w)
     if not rows:
@@ -372,7 +381,15 @@ def main():
     pos = [x for i, x in enumerate(a) if not x.startswith("--") and (i == 0 or a[i - 1] != "--width")]
     state = pos[0] if pos else str(config.load().state_dir)
     ledger.LEDGER = os.path.join(state, "ledger.jsonl")
+    watched = time.time()  # when the watcher was last seen running, or last reopened
     while True:
+        if not once:
+            beat = inbox.health(state)
+            if beat and beat["age"] <= inbox.STALE_SECS:
+                watched = time.time()
+            elif time.time() - watched > inbox.STALE_SECS:
+                watched = time.time()
+                watcher.ensure_panes(state)
         ts = shutil.get_terminal_size((80, 24))
         # One column of slack: emoji width estimates can overrun and wrap.
         w = fixed or max(20, ts.columns - 1)

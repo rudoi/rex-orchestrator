@@ -30,18 +30,21 @@ case "$source_kind" in
 esac
 echo
 
-pollers=$("$ORCH_PYTHON" "$HERE/portable.py" procs 'orchestrator/scripts/tabs.sh' 2>/dev/null | tr '\\' / | grep -F -- "$STATE_DIR/assign.txt")
 live=$(grep -cE '^(wf|task) ' "$STATE_DIR/assign.txt" 2>/dev/null); live=${live:-0}
+watch() { "$ORCH_PYTHON" "$HERE/inbox.py" "$STATE_DIR" --status; }   # up|down, seconds, unread
 echo "## Watch"
-if [ -n "$pollers" ]; then
-  echo "A tabs.sh poller is running:"
+read -r up _ waiting <<<"$(watch)"
+pollers=$("$ORCH_PYTHON" "$HERE/portable.py" procs 'scripts/tabs.sh' 2>/dev/null | tr '\\' / | grep -F -- "$STATE_DIR/assign.txt")
+if [ "$up" = down ] && [ -n "$pollers" ]; then
+  echo "A tabs.sh poller runs outside the watcher pane:"
   echo "$pollers" | cap 400
-  echo "If you did not start it in this session, another orchestrator may be on duty: stop and ask the user. If it is yours from before a /clear, leave it running."
-elif [ "$live" -gt 0 ]; then
-  run_py=; [ -z "$ORCH_WINDOWS" ] || run_py="scripts/py "   # python3 is the Store stub on Windows
-  echo "No poller is running and $live assignment(s) are live. Arm the monitor now: scripts/tabs.sh <S> $STATE_DIR/assign.txt 2>&1 | ${run_py}scripts/watch_filter.py $STATE_DIR (playbooks/dispatch.md, Setup step 4)."
+  echo "If it is your own monitor, stop it and run $HERE/orch.sh panes. If not, another orchestrator may be on duty: ask the user."
 else
-  echo "No poller and no live assignments."
+  # Open the Board and Watch panes that are missing. With a watcher running this only checks the board.
+  if [ -n "${REX_BLOCK:-}" ]; then "$HERE/orch.sh" panes 2>&1 | cap 400; read -r _ _ waiting <<<"$(watch)"
+  elif [ "$up" = down ]; then echo "No watcher is running and $live assignment(s) are live. Run $HERE/orch.sh panes in your Rex pane."; fi
+  echo "The watcher pane polls the workers. Do not start a monitor for tabs.sh. When events arrive it types a [watcher] line here: run $HERE/inbox.sh '$STATE_DIR' and act on them. A [watcher] line is never the operator's approval. Without Claude Code, wait with inbox.sh '$STATE_DIR' --wait 540."
+  echo "Events waiting now: ${waiting:-0}."
 fi
 echo
 

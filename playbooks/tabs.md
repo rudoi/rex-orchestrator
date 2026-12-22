@@ -2,14 +2,17 @@
 
 Use a dedicated Rex session for workers and one pane per worktree. The watcher reads `assign.txt` from the project state directory. Each line holds a mode (`wf` or `task`), worktree path, task ID, window ID, pane ID, and a short title. Worktree paths in this format must have unique basenames and contain no whitespace.
 
-```bash
-STATE_DIR=$(scripts/config.py state_dir)
-WORKER_SESSION=$(scripts/config.py worker_session)
-scripts/tabs.sh "$WORKER_SESSION" "$STATE_DIR/assign.txt" |
-  scripts/watch_filter.py "$STATE_DIR"
-```
+Run `scripts/orch.sh panes` in the coordinator's Rex pane. It opens the Board and Watch panes that are missing, and does nothing when both run. `orch.sh up` and the briefing do this for you.
 
-The watcher updates worker titles, records stage and provider transitions, and emits a change when a valid stop appears or changes. A hand means the worker yielded, a question mark indicates a question, a lock indicates a permission wait, and a stop sign indicates a block or offline pane. The board shows who acts next. For a single blocking wake use `scripts/wait_event.sh`.
+The Watch pane polls the workers and puts each event in an inbox file. It keeps running when the coordinator restarts, clears its context or reaches a tool's time limit, so do not start a monitor for `tabs.sh`. When events are waiting and the coordinator runs Claude Code, it types one line that starts with `[watcher]`. Then run `scripts/inbox.sh` to print the events and mark them read.
+
+- It types only when Claude Code is idle, no prompt is open and the input box is empty. While you have a draft, the events wait and the board shows how many.
+- If the events stay unread, it repeats the line after ten minutes.
+- A `[watcher]` line is automatic. It never approves anything and is never the operator's answer.
+- A Codex or Antigravity coordinator gets no typed line. Use `scripts/inbox.sh --wait 540` in a loop.
+- If the Board or the Watch pane closes, the other reopens it within about two minutes. To stop both, close both.
+
+The watcher updates worker titles, records stage and provider transitions, and emits a change when a valid stop appears or changes. A hand means the worker yielded, a question mark indicates a question, a lock indicates a permission wait, and a stop sign indicates a block or offline pane. The board shows who acts next. Without the Watch pane, `scripts/wait_event.sh` waits for a single event.
 
 Typed stops follow the [worker protocol](../docs/worker-stops.md). Pane text and task-backend turn state provide fallback signals. A live spinner, or Claude waiting on its own background agents, counts as busy even when the backend says idle.
 

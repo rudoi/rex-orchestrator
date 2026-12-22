@@ -217,6 +217,11 @@ while true; do
     fi
     printf '%s' "$stopfrag" > "$LAST/$wt.stopfrag"
   done < <(tr -d '\r' < "$ASSIGN")   # tolerate CRLF from Windows editors
+  : > "$LAST/.pass"   # watcher.py checks this file's time to spot a stall
   [ -n "${TABS_ONCE:-}" ] && break
+  if [ -n "${WATCHER_RUN:-}" ]; then   # started by watcher.py: stop once it is gone or replaced
+    [ "$(cat "${LAST%/*}/.watcher.run" 2>/dev/null)" = "$WATCHER_RUN" ] || exit 0
+    [ -z "$(find "${LAST%/*}/.watcher.json" -mmin +5 2>/dev/null)" ] || exit 0
+  fi
   sleep 10
 done

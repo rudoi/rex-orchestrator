@@ -1,6 +1,8 @@
 # Board layouts
 
-Run `orch.sh up` from the project's main checkout. Rex opens an orchestrator window with a board beside the coordinator. Set `providers` and `worker_session` in the project config and run the watcher for live titles, stops, and stage updates.
+Run `orch.sh up` from the project's main checkout. Rex opens an orchestrator window with a board beside the coordinator. The Watch pane below it polls the workers for live titles, stops, and stage updates. Set `providers` and `worker_session` in the project config first.
+
+The board runs in a terminal pane. Rex's file viewer shows plain text without color and does not follow changes to a file.
 
 The board shows worktree assignments, stages, progress and provider names, stop summaries, items that need your decision, reservations, holds, the queue, and quota. Weekly pace is expressed in percentage points relative to the elapsed week. When a pool has a shorter window, the wide layout also shows its reset countdown.
 

@@ -9,6 +9,8 @@
 | `restart_self.sh` | Restart a Claude coordinator on the installed version and resume its conversation, from a helper pane. |
 | `heavy_cargo.sh` | Run one heavy Cargo job at a time across a repository's worktrees. |
 | `claude_default.py` | Restore the default model in Claude Code's settings after `/model`. |
+| `watcher.sh`, `inbox.sh` | Watch the workers from a Rex pane, and read the events it queued. `orch.sh panes` opens the pane. |
+| `run_locked.py` | Hold a lock while a command runs. `heavy_cargo.sh` uses it. |
 | `tabs.sh`, `watch_filter.py`, `wait_event.sh`, `stop.py` | Track worker turns and surface typed stops. |
 | `state.py`, `ledger.sh` | Maintain local state and record routing events. |
 | `route.sh`, `route_replay.py` | Recommend a stage route or replay earlier choices. |
