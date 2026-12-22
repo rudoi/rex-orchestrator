@@ -72,6 +72,20 @@ class Env:
     def panes(self, label, window=0):
         return [b["block_id"] for layer in self.windows()[window]["layers"] for b in layer["blocks"] if b["label"] == label]
 
+    def rects(self):
+        """Label to [x, y, width, height] in percent, for the first window."""
+        layer = self.windows()[0]["layers"][0]
+        labels, found = {b["block_id"]: b["label"] for b in layer["blocks"]}, {}
+
+        def walk(node):
+            if "block_id" in node:
+                found[labels[node["block_id"]]] = [round(n * 100) for n in node["rect"]]
+            for side in ("before", "after"):
+                if side in node.get("split", {}):
+                    walk(node["split"][side])
+        walk(layer["layout"])
+        return found
+
     def orch(self, *args):
         p = subprocess.run([BASH, str(SCRIPTS / "orch.sh"), *args], capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=60)
         assert p.returncode == 0, p.stderr
@@ -113,6 +127,18 @@ def test_panes_open_once_and_the_board_is_replaced_only_in_its_window(env):
     env.orch("board")
     assert len(env.panes("Board")) == 1 and env.panes("Board") != before
     assert env.panes("Board", 1) == theirs and len(theirs) == 1
+
+
+def test_board_and_watch_stay_in_one_column(env):
+    env.orch("panes")
+    assert env.until(lambda: inbox.health(env.state))
+    opened = env.rects()
+    assert opened["Board"] == [75, 0, 25, 75] and opened["Watch"] == [75, 75, 25, 25]
+    env.orch("board")
+    assert env.rects()["Board"] == opened["Board"] and env.rects()["Watch"] == opened["Watch"]
+    rex("block", "close", env.panes("Board")[0])
+    env.orch("panes")
+    assert env.rects()["Board"] == opened["Board"] and env.rects()["Watch"] == opened["Watch"]
 
 
 def test_a_board_restored_as_a_shell_gets_its_command_back(env):
