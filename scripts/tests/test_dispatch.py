@@ -90,56 +90,6 @@ def test_other_program_in_pane_stops_dispatch(env, monkeypatch):
     assert p.returncode == 1 and "pane runs 'codex'" in p.stderr and "/clear" not in p.stdout
 
 
-FAKE_REX = r"""#!/bin/bash
-echo "$@" >> "$FAKE_DIR/log"
-case "$1" in
-  block) if [ -e "$FAKE_DIR/started" ]; then echo '{"foreground":{"argv0":"codex"}}'; else echo '{"foreground":{"argv0":"-zsh"}}'; fi ;;
-  send) touch "$FAKE_DIR/started" ;;
-  capture) cat "$FAKE_DIR/pane" ;;
-esac
-"""
-
-
-@pytest.mark.parametrize("pane,code", [
-    ("› Ask anything", 0), ("Hooks need review\n› 1. Trust all", 5), ("Do you trust this folder?\n› Yes", 5),
-])
-def test_launch_waits_for_input_and_leaves_trust_prompts(env, pane, code):
-    d, _ = env
-    (d / "bin").mkdir()
-    rex = d / "bin" / "rex"
-    rex.write_text(FAKE_REX, encoding="utf-8", newline="\n")
-    rex.chmod(0o755)
-    (d / "pane").write_text(pane + "\n", encoding="utf-8")
-    p = subprocess.run([BASH, os.path.join(SCRIPTS, "launch.sh"), "s", "b", "codex", "m", "high", "--worktree", str(d)],
-                       capture_output=True, text=True, encoding="utf-8", timeout=30,
-                       env={**os.environ, "PATH": f"{d / 'bin'}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(d),
-                            "ORCH_STATE": str(d), "ORCH_CONFIG": str(d / "config.json")})
-    assert p.returncode == code, p.stderr
-    assert "send-key" not in (d / "log").read_text(encoding="utf-8")
-
-
-def test_board_replaces_only_the_board_in_its_window(env):
-    d, _ = env
-    (d / "bin").mkdir()
-    rex = d / "bin" / "rex"
-    rex.write_text(r"""#!/bin/bash
-echo "$@" >> "$FAKE_DIR/log"
-case "$1 $2" in
-  "whoami --json") echo '{"session_id":"s","window_id":"w1"}' ;;
-  "session inspect") echo '{"windows":[{"window_id":"w1","layers":[{"blocks":[{"block_id":"me","label":"x"},{"block_id":"mine","label":"Board"}]}]},{"window_id":"w2","layers":[{"blocks":[{"block_id":"theirs","label":"Board"}]}]}]}' ;;
-  split*) echo '{"block_ids":["new"]}' ;;
-esac
-""", encoding="utf-8", newline="\n")
-    rex.chmod(0o755)
-    subprocess.run(["git", "init", "-q", str(d)], check=True)
-    p = subprocess.run([BASH, os.path.join(SCRIPTS, "orch.sh"), "board"], capture_output=True, text=True, encoding="utf-8", cwd=d,
-                       env={**os.environ, "PATH": f"{d / 'bin'}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(d), "REX_BLOCK": "me",
-                            "ORCH_REPO": str(d), "ORCH_STATE": str(d), "ORCH_CONFIG": str(d / "config.json")})
-    assert p.returncode == 0, p.stderr
-    log = (d / "log").read_text(encoding="utf-8")
-    assert "block close mine" in log and "theirs" not in log and "split -s s -b me" in log
-
-
 def test_resume_command_uses_the_exact_session(env):
     d, _ = env
     conf = json.loads((d / "config.json").read_text(encoding="utf-8"))

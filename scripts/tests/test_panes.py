@@ -1,0 +1,168 @@
+"""Pane handling on the running Rex server. Each test opens its own temporary session, uses only that
+session's IDs, and closes it. A small program stands in for the agents, so no model runs."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+
+import pytest
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SCRIPTS))
+import inbox  # noqa: E402
+import portable  # noqa: E402
+
+BASH = portable.bash()
+
+
+def rex(*args, check=True):
+    p = subprocess.run(["rex", *args], capture_output=True, text=True, encoding="utf-8", timeout=20,
+                       env={k: v for k, v in os.environ.items() if k not in ("REX_BLOCK", "REX_SESSION")})
+    assert not check or p.returncode == 0, p.stderr
+    return p.stdout
+
+
+pytestmark = pytest.mark.skipif(
+    os.name == "nt" or not shutil.which("rex") or subprocess.run(["rex", "--autostart=false", "whoami"], capture_output=True).returncode != 0,
+    reason="needs a running Rex server on macOS or Linux")
+
+
+class Env:
+    def __init__(self, tmp):
+        self.tmp, self.repo, self.state = tmp, tmp / "repo", tmp / "state"
+        bin_ = tmp / "bin"
+        for d in (self.repo, self.state, bin_):
+            d.mkdir()
+        for name, prompt in (("claude", "❯"), ("codex", "›")):
+            (bin_ / name).write_text(f'#!/bin/bash\nexec -a {name} "{sys.executable}" "{SCRIPTS}/tests/stand_in_agent.py" "{prompt}"\n', encoding="utf-8")
+            (bin_ / name).chmod(0o755)
+        adapter = self.repo / "adapter"
+        adapter.write_text("#!/bin/bash\n[ \"$1\" != list ] || { echo '[]'; exit; }\necho '{\"worktrees\":[{\"name\":\"repo\",\"state\":\"idle\"}]}'\n", encoding="utf-8")
+        adapter.chmod(0o755)
+        self.git("init", "-q")
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        self.session, self.adapter, self.bin = None, adapter, bin_
+
+    def open(self):
+        tmp, bin_ = self.tmp, self.bin
+        self.session = json.loads(rex("new", f"orch-test-{uuid.uuid4().hex[:8]}", "-c", str(self.repo), "--shell", "none", "--json",
+                                      "--env", f"SENT={tmp / 'sent'}", "--", "bash", "--norc", "--noprofile"))["session_id"]
+        first = self.windows()[0]
+        self.pane = first["layers"][0]["blocks"][0]["block_id"]
+        # Rex puts its own folders first in a pane's PATH, so set it from inside. Never start a real agent here.
+        rex("send", "--submit", "-b", self.pane, f"export PATH='{bin_}':\"$PATH\"; hash -r; command -v claude codex")
+        assert self.until(lambda: "/bin/codex" in self.screen().replace("\n", "") and str(bin_) in self.screen().replace("\n", "")), self.screen()
+        (self.state / "config.json").write_text(json.dumps({
+            "repo": str(self.repo), "worker_session": self.session, "task_backend": [str(self.adapter)]}), encoding="utf-8")
+        (self.state / "assign.txt").write_text("", encoding="utf-8")
+        self.env = {**{k: v for k, v in os.environ.items() if k != "ORCH_CONFIG"},
+                    "ORCH_REPO": str(self.repo), "ORCH_STATE": str(self.state), "REX_BLOCK": self.pane}
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def windows(self):
+        return json.loads(rex("session", "inspect", self.session, "--json"))["windows"]
+
+    def panes(self, label, window=0):
+        return [b["block_id"] for layer in self.windows()[window]["layers"] for b in layer["blocks"] if b["label"] == label]
+
+    def orch(self, *args):
+        p = subprocess.run([BASH, str(SCRIPTS / "orch.sh"), *args], capture_output=True, text=True, encoding="utf-8", env=self.env, timeout=60)
+        assert p.returncode == 0, p.stderr
+        return p.stdout.splitlines()
+
+    def type(self, text):
+        rex("send", "-b", self.pane, text)
+
+    def screen(self, pane=None):
+        return rex("capture", "-b", pane or self.pane, "--trim")
+
+    def until(self, check, seconds=30):
+        end = time.time() + seconds
+        while time.time() < end:
+            if check():
+                return True
+            time.sleep(0.5)
+        return False
+
+
+@pytest.fixture
+def env(tmp_path):
+    e = Env(tmp_path)
+    try:
+        e.open()
+        yield e
+    finally:
+        if e.session:
+            rex("kill", e.session, check=False)
+
+
+def test_panes_open_once_and_the_board_is_replaced_only_in_its_window(env):
+    assert env.orch("panes") == ["opened Board", "opened Watch"]
+    assert env.until(lambda: inbox.health(env.state)), env.screen(env.panes("Watch")[0])
+    assert env.orch("panes") == []
+    other = json.loads(rex("window", "new", "other", "-s", env.session, "--json"))["block_ids"][0]
+    rex("split", "-s", env.session, "-b", other, "--label", "Board", "--focus=false", "--shell", "none", "--", "sleep", "60")
+    before, theirs = env.panes("Board"), env.panes("Board", 1)
+    env.orch("board")
+    assert len(env.panes("Board")) == 1 and env.panes("Board") != before
+    assert env.panes("Board", 1) == theirs and len(theirs) == 1
+
+
+def test_a_board_restored_as_a_shell_gets_its_command_back(env):
+    rex("split", "-s", env.session, "-b", env.pane, "--label", "Board", "--focus=false", "--shell", "none", "--", "zsh", "-f")
+    board = env.panes("Board")[0]
+    assert env.orch("panes") == ["restarted Board", "opened Watch"]
+    assert env.until(lambda: "NEEDS YOU" in env.screen(board)), env.screen(board)
+    assert env.panes("Board") == [board]
+
+
+def test_a_stop_waits_for_the_draft_then_wakes_the_coordinator_once(env):
+    rex("send", "--submit", "-b", env.pane, "claude")
+    assert env.until(lambda: "Try something" in env.screen())
+    env.type("half a dra")
+    worker = json.loads(rex("window", "new", "w", "-s", env.session, "--json"))
+    window = env.windows()[1]["window_id"]
+    plan = env.repo / "plans" / "7-Demo"
+    plan.mkdir(parents=True)
+    (plan / "STOP.json").write_text(json.dumps({
+        "version": 1, "kind": "gate", "stage": "plan", "summary": "Approve the demo.", "options": [], "needs": "user",
+        "evidence": [], "commit": env.git("rev-parse", "HEAD"), "pr_url": None}), encoding="utf-8")
+    (env.state / "assign.txt").write_text(f"wf {env.repo} 7 {window} {worker['block_ids'][0]} demo\n", encoding="utf-8")
+    env.orch("panes")
+    assert env.until(lambda: (inbox.health(env.state) or {}).get("held") == "you are typing"), inbox.health(env.state)
+    sent = env.tmp / "sent"
+    assert "half a dra" in env.screen() and not sent.exists()
+    env.type("\x15")
+    assert env.until(sent.exists)
+    time.sleep(6)
+    lines = sent.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1 and lines[0].startswith("[watcher] 1 worker event waiting")
+    assert "Approve the demo." in inbox.unread(env.state)[0]["text"]
+
+
+def test_survey_skips_a_deleted_worktree(env):
+    env.git("worktree", "add", "-q", str(env.tmp / "a-gone"))
+    env.git("worktree", "add", "-q", str(env.tmp / "b-kept"))
+    shutil.rmtree(env.tmp / "a-gone")
+    p = subprocess.run([BASH, str(SCRIPTS / "survey.sh"), env.session, str(env.repo)], capture_output=True, text=True,
+                       encoding="utf-8", env=env.env, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert [json.loads(line)["name"] for line in p.stdout.splitlines()] == ["repo", "b-kept"]
+    assert "a-gone: folder not found" in p.stderr
+
+
+@pytest.mark.parametrize("first,code", [("", 0), ("Hooks need review\r\n› 1. Trust all", 5), ("Do you trust this folder?\r\n› Yes", 5)])
+def test_launch_starts_the_provider_and_leaves_trust_prompts(env, first, code):
+    (env.tmp / "first").write_text(first, encoding="utf-8")
+    rex("send", "--submit", "-b", env.pane, f'export FIRST_SCREEN="$(cat {env.tmp}/first)"')
+    p = subprocess.run([BASH, str(SCRIPTS / "launch.sh"), env.session, env.pane, "codex", "m", "high", "--worktree", str(env.repo)],
+                       capture_output=True, text=True, encoding="utf-8", env=env.env, timeout=60)
+    assert p.returncode == code, p.stderr + env.screen()
+    assert not (env.tmp / "sent").exists()

@@ -10,9 +10,11 @@ usage() {
   cat <<'EOF'
 Usage: orch.sh up [provider] [repo-dir]
        orch.sh board
+       orch.sh panes
        orch.sh cmd [provider] [repo-dir]
 Run from the project checkout, or set ORCH_REPO or pass repo-dir.
-`board` replaces the Board pane in this window. ORCH_RESUME=<session-id> makes `cmd claude`
+`panes` opens whichever of the Board and Watch panes is missing beside the coordinator. Run it in
+the coordinator's pane. `board` replaces the Board pane in this window. ORCH_RESUME=<session-id> makes `cmd claude`
 resume that conversation (restart_self.sh uses it).
 EOF
 }
@@ -67,19 +69,81 @@ pane_style() {
   case "$shell" in pwsh*|powershell*) echo ps ;; *) echo sh ;; esac
 }
 
-add_board() {
+# add_pane SESSION BLOCK LABEL SCRIPT DIRECTION RATIO: open one of the kit's panes beside BLOCK.
+add_pane() {
+  local conf=()
   if [ -n "$ORCH_WINDOWS" ]; then
     # Rex starts the command natively on Windows, where neither env nor a .sh file runs.
-    rex split -s "$1" -b "$2" --split=right --ratio 25 --label Board --focus=false --json \
-      --env "ORCH_REPO=$repo" --env "ORCH_STATE=$STATE_DIR" \
-      -- "$(cygpath -w "$ORCH_PYTHON")" "$HERE/board.py" "$STATE_DIR" | jq -r '.block_ids[0]'
+    [ -z "${ORCH_CONFIG:-}" ] || conf=(--env "ORCH_CONFIG=$ORCH_CONFIG")
+    rex split -s "$1" -b "$2" --split="$5" --ratio "$6" --label "$3" --focus=false --json \
+      --env "ORCH_REPO=$repo" --env "ORCH_STATE=$STATE_DIR" ${conf[@]+"${conf[@]}"} \
+      -- "$(cygpath -w "$ORCH_PYTHON")" "$HERE/$4.py" "$STATE_DIR" | jq -r '.block_ids[0]'
   else
-    rex split -s "$1" -b "$2" --split=right --ratio 25 --label Board --focus=false --json \
-      -- env ORCH_REPO="$repo" ORCH_STATE="$STATE_DIR" "$HERE/board.sh" "$STATE_DIR" | jq -r '.block_ids[0]'
+    [ -z "${ORCH_CONFIG:-}" ] || conf=("ORCH_CONFIG=$ORCH_CONFIG")
+    rex split -s "$1" -b "$2" --split="$5" --ratio "$6" --label "$3" --focus=false --json \
+      -- env ORCH_REPO="$repo" ORCH_STATE="$STATE_DIR" ${conf[@]+"${conf[@]}"} "$HERE/$4.sh" "$STATE_DIR" | jq -r '.block_ids[0]'
   fi
 }
+add_board() { add_pane "$1" "$2" Board board right 25; }
 
-case "${1:-}" in -h|--help|"") usage; exit ;; up|board|cmd) ;; *) usage >&2; exit 2 ;; esac
+# labelled SESSION WINDOW LABEL: the panes with that label in the window.
+labelled() {
+  rex session inspect "$1" --json | jq -r --arg w "$2" --arg l "$3" '.windows[] | select(.window_id==$w)
+    | .layers[]?.blocks[]? | select(.label==$l) | .block_id'
+}
+
+# front SESSION BLOCK: the pane's foreground program, without folder, extension or login dash.
+front() {
+  local name
+  name=$(rex block call -s "$1" -b "$2" process '{}' 2>/dev/null | jq -r '(.foreground // .child // {}) | (.argv0 // .name // "")')
+  name=${name##*[/\\]}; name=${name%.[Ee][Xx][Ee]}
+  printf '%s\n' "$name"
+}
+
+# revive SESSION BLOCK SCRIPT: Rex restored one of our panes as a bare shell, so type its command in.
+revive() {
+  local cmd
+  if [ "$(pane_style "$1" "$2")" = ps ]; then
+    cmd="\$env:ORCH_REPO=$(quote_words ps "$repo"); \$env:ORCH_STATE=$(quote_words ps "$STATE_DIR"); "
+    [ -z "${ORCH_CONFIG:-}" ] || cmd+="\$env:ORCH_CONFIG=$(quote_words ps "$ORCH_CONFIG"); "
+    cmd+="& $(quote_words ps "$(native_path "$ORCH_PYTHON")" "$HERE/$3.py" "$STATE_DIR")"
+  else
+    cmd=$(quote_words sh env "ORCH_REPO=$repo" "ORCH_STATE=$STATE_DIR" ${ORCH_CONFIG:+"ORCH_CONFIG=$ORCH_CONFIG"} "$HERE/$3.sh" "$STATE_DIR")
+  fi
+  rex send --submit -s "$1" -b "$2" "$cmd"
+}
+
+# ensure_panes SESSION WINDOW BLOCK: open the Board and Watch panes that are missing.
+ensure_panes() {
+  local lock="$STATE_DIR/.panes.lock" board block
+  # Two callers at once (the watcher and a briefing) must not both open a pane.
+  if ! mkdir "$lock" 2>/dev/null; then
+    [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] || return 0
+  fi
+  trap 'rmdir "$STATE_DIR/.panes.lock" 2>/dev/null || true' EXIT
+  board=
+  for block in $(labelled "$1" "$2" Board); do
+    case "$(front "$1" "$block")" in
+      "") continue ;;
+      -*|fish|zsh|pwsh|powershell) revive "$1" "$block" board; echo "restarted Board" ;;
+    esac
+    board=$block; break
+  done
+  if [ -z "$board" ]; then board=$(add_board "$1" "$3"); echo "opened Board"; fi
+  [ "${ORCH_PANES_ONLY:-}" != Board ] || return 0
+  # The watcher's heartbeat counts, wherever its pane is: a second watcher would report twice.
+  case "$("$ORCH_PYTHON" "$HERE/inbox.py" "$STATE_DIR" --status)" in up*) return 0 ;; esac
+  for block in $(labelled "$1" "$2" Watch); do
+    case "$(front "$1" "$block")" in
+      -*|fish|zsh|pwsh|powershell) revive "$1" "$block" watcher; echo "restarted Watch"; return 0 ;;
+      *) rex block close "$block" >/dev/null 2>&1 || true ;;   # our own pane, with no heartbeat for a minute
+    esac
+  done
+  add_pane "$1" "$board" Watch watcher below 25 >/dev/null
+  echo "opened Watch"
+}
+
+case "${1:-}" in -h|--help|"") usage; exit ;; up|board|panes|cmd) ;; *) usage >&2; exit 2 ;; esac
 repo="$(native_path "$(cd "${3:-${ORCH_REPO:-.}}" && pwd -P)")"
 git -C "$repo" rev-parse --git-dir >/dev/null
 export ORCH_REPO="$repo"
@@ -115,9 +179,11 @@ case "$1" in
       created=$(rex window new "orchestrator ($prov)" -s "$session" -c "$repo" --focus --json)
       block=$(jq -er '.block_ids[0]' <<<"$created")
     fi
-    board=$(add_board "$session" "$block")
+    printf '%s\n' "$block" > "$STATE_DIR/.coordinator"
+    window=$(REX_BLOCK=$block rex whoami --json | jq -r '.window_id')
+    ensure_panes "$session" "$window" "$block"
     rex send --submit -s "$session" -b "$block" "$(full_cmd "$(pane_style "$session" "$block")")"
-    printf 'Orchestrator window ready. Board pane: %s\n' "$board"
+    echo 'Orchestrator window ready.'
     ;;
   board)
     : "${REX_BLOCK:?run inside a Rex pane}"
@@ -125,12 +191,16 @@ case "$1" in
     session=$(jq -er '.session_id' <<<"$where")
     window=$(jq -er '.window_id' <<<"$where")
     # Replace the board in this window only: another orchestrator's window has its own.
-    old=$(rex session inspect "$session" --json | jq -r --arg w "$window" '.windows[] | select(.window_id==$w)
-      | .layers[]?.blocks[]? | select(.label=="Board") | .block_id')
-    for block in $old; do
+    for block in $(labelled "$session" "$window" Board); do
       [ "$block" = "$REX_BLOCK" ] || rex block close "$block" >/dev/null
     done
     add_board "$session" "$REX_BLOCK"
+    ;;
+  panes)
+    : "${REX_BLOCK:?run inside the coordinator Rex pane}"
+    where=$(rex whoami --json)
+    if [ -z "${ORCH_PANES_ONLY:-}" ]; then printf '%s\n' "$REX_BLOCK" > "$STATE_DIR/.coordinator"; fi
+    ensure_panes "$(jq -er '.session_id' <<<"$where")" "$(jq -er '.window_id' <<<"$where")" "$REX_BLOCK"
     ;;
   cmd)  # for pasting into a pane: PowerShell syntax on Windows, where Rex panes run pwsh
     full_cmd "$([ -n "$ORCH_WINDOWS" ] && echo ps || echo sh)"; echo ;;
