@@ -84,12 +84,19 @@ add_pane() {
       -- env ORCH_REPO="$repo" ORCH_STATE="$STATE_DIR" ${conf[@]+"${conf[@]}"} "$HERE/$4.sh" "$STATE_DIR" | jq -r '.block_ids[0]'
   fi
 }
-add_board() { add_pane "$1" "$2" Board board right 25; }
 
 # labelled SESSION WINDOW LABEL: the panes with that label in the window.
 labelled() {
   rex session inspect "$1" --json | jq -r --arg w "$2" --arg l "$3" '.windows[] | select(.window_id==$w)
     | .layers[]?.blocks[]? | select(.label==$l) | .block_id'
+}
+
+# add_board SESSION WINDOW BLOCK: open the board above the Watch pane, or right of BLOCK without one.
+add_board() {
+  local watch
+  watch=$(labelled "$1" "$2" Watch | head -1)
+  if [ -n "$watch" ]; then add_pane "$1" "$watch" Board board above 75
+  else add_pane "$1" "$3" Board board right 25; fi
 }
 
 # front SESSION BLOCK: the pane's foreground program, without folder, extension or login dash.
@@ -129,7 +136,7 @@ ensure_panes() {
     esac
     board=$block; break
   done
-  if [ -z "$board" ]; then board=$(add_board "$1" "$3"); echo "opened Board"; fi
+  if [ -z "$board" ]; then board=$(add_board "$1" "$2" "$3"); echo "opened Board"; fi
   [ "${ORCH_PANES_ONLY:-}" != Board ] || return 0
   # The watcher's heartbeat counts, wherever its pane is: a second watcher would report twice.
   case "$("$ORCH_PYTHON" "$HERE/inbox.py" "$STATE_DIR" --status)" in up*) return 0 ;; esac
@@ -194,7 +201,7 @@ case "$1" in
     for block in $(labelled "$session" "$window" Board); do
       [ "$block" = "$REX_BLOCK" ] || rex block close "$block" >/dev/null
     done
-    add_board "$session" "$REX_BLOCK"
+    add_board "$session" "$window" "$REX_BLOCK"
     ;;
   panes)
     : "${REX_BLOCK:?run inside the coordinator Rex pane}"
