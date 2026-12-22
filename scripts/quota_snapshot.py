@@ -102,13 +102,18 @@ def clock(s):
     return h + (12 if m.group(3).lower() == "p" else 0), mi
 
 
-def read_claude(sess):
-    c = temp_tab(sess, ["claude"], r"for shortcuts|❯ Try|❯ \s*$", "/usage", r"Current week \(all models\)[\s\S]*Resets")
-    m = re.search(r"Current week \(all models\)\s*\n.*?(\d+)% used\s*\n\s*Resets (\w{3} \d{1,2}) at ([\d:]+\s*[ap]m)", c, re.I)
+def parse_claude(c):
+    # Text can follow both the heading ("· Up to 2x") and the reset time ("· day 4 of 7").
+    m = re.search(r"Current week \(all models\)[^\n]*\n.*?(\d+)% used\s*\n\s*Resets (\w{3} \d{1,2}) at ([\d:]+\s*[ap]m)", c, re.I)
     if not m:
         raise RuntimeError("could not parse claude /usage")
     h, mi = clock(m.group(3))
     return {"claude": int(m.group(1)), "claude_reset": next_local(m.group(2), h, mi).isoformat(timespec="minutes")}
+
+
+def read_claude(sess):
+    c = temp_tab(sess, ["claude"], r"for shortcuts|❯ Try|❯ \s*$", "/usage", r"Current week \(all models\)[\s\S]*Resets")
+    return parse_claude(c)
 
 
 def read_codex(sess):

@@ -65,12 +65,22 @@ def load(since=None, path=None):
     return out
 
 
-def latest_quota():
+STALE_HOURS = 6  # quota_loop.sh reads every provider at least every 4 hours
+
+
+def quota_age(q, pool):
+    """Hours since this pool was really read, when that is long enough to distrust the number, else None."""
+    age = (now() - ts(q.get(f"{pool}_read") or q["ts"])).total_seconds() / 3600
+    return int(age) if age > STALE_HOURS else None
+
+
+def latest_quota(before=None):
     """The newest reading of each quota pool, or None. Quota belongs to the account, so this also
     reads the ledgers in the config's quota_ledgers. A snapshot copies forward a pool it could not
     read, so each pool comes from the snapshot with its latest real read (<pool>_read)."""
     paths = {os.path.realpath(p): p for p in [LEDGER, *map(str, config.load().quota_ledgers)]}
-    events = [e for p in paths.values() for e in load(path=p) if e.get("ev") == "quota" and e.get("ts")]
+    events = [e for p in paths.values() for e in load(path=p) if e.get("ev") == "quota" and e.get("ts")
+              and (before is None or ts(e["ts"]) < before)]
     if not events:
         return None
     events.sort(key=lambda e: ts(e["ts"]))
@@ -220,6 +230,8 @@ def report(args):
                 pace = q[p] - elapsed * 100
                 verdict = "ahead of pace" if pace > 5 else "behind pace" if pace < -5 else "on pace"
                 line += f", {elapsed*100:.0f}% of week gone, {left.days}d{left.seconds//3600}h to reset -> {verdict} ({pace:+.0f})"
+            if quota_age(q, p) is not None:
+                line += f"; STALE: last read {quota_age(q, p)}h ago"
             print(line)
     disp = [e for e in events if e.get("ev") == "dispatch"]
     if disp:
@@ -251,6 +263,8 @@ def pace(args):
             if r5:
                 l5 = ts(r5) - now()
                 line += f" ↻{l5.seconds//3600}h{(l5.seconds//60)%60:02d}" if l5.total_seconds() > 0 else " ↻reset"
+        if quota_age(q, p) is not None:
+            line += f"  STALE: read {quota_age(q, p)}h ago"
         print(line)
     print(f"as of {ts(q['ts']).astimezone().strftime('%a %H:%M')}")
 

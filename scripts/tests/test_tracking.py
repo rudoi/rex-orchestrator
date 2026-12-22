@@ -1,5 +1,6 @@
 """Verify provider-agnostic quota display and configurable token accounting."""
 import json
+import pytest
 from pathlib import Path
 import subprocess
 import sys
@@ -50,6 +51,40 @@ def test_quota_collector_writes_alias_and_secondary_pool(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "helper=15" in output and "helper_5h=20" in output
     assert "helper_secondary=35" in output and "helper_read=" in output
+
+
+@pytest.mark.parametrize("heading,after", [("", ""), (" · Up to 2x", " · day 4 of 7")])
+def test_claude_usage_with_and_without_a_promotion(heading, after):
+    import quota_snapshot
+    shown = (f"  Current week (all models){heading}\n  ████┃███    94% used\n  Resets Dec 26 at 7am (America/Los_Angeles){after}\n\n"
+             "  Current week (Other)\n   ┃    0% used\n  Resets Dec 27 at 8am (America/Los_Angeles)\n")
+    got = quota_snapshot.parse_claude(shown)
+    assert got["claude"] == 94 and "-12-26T07:00" in got["claude_reset"]
+    with pytest.raises(RuntimeError):
+        quota_snapshot.parse_claude("Current week (all models)\nloading")
+
+
+def test_stale_quota_is_marked_and_routing_uses_the_shared_reading(tmp_path):
+    import os
+    from datetime import datetime, timedelta, timezone
+    stamp = lambda hours: (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    state, other = tmp_path / "state", tmp_path / "other.jsonl"
+    state.mkdir()
+    reset = {f"{p}_reset": stamp(-72) for p in ("claude", "codex", "agy")}
+    old = {"ev": "quota", "ts": stamp(40), "claude": 5, "codex": 4, "agy": 6, **reset}
+    new = {"ev": "quota", "ts": stamp(1), "claude": 82, "claude_read": stamp(28), "codex": 44, "codex_read": stamp(1), "agy": 7, "agy_read": stamp(1), **reset}
+    (state / "ledger.jsonl").write_text(json.dumps(old) + "\n", encoding="utf-8")
+    other.write_text(json.dumps(new) + "\n", encoding="utf-8")
+    (state / "config.json").write_text(json.dumps({"quota_ledgers": ["../other.jsonl"]}), encoding="utf-8")
+    env = {**{k: v for k, v in os.environ.items() if k != "ORCH_CONFIG"}, "ORCH_STATE": str(state)}
+    run = lambda script, *a: subprocess.run([sys.executable, str(SCRIPTS / script), *a], check=True, capture_output=True,  # noqa: E731
+                                            text=True, encoding="utf-8", env=env).stdout
+    pace = {line.split()[0]: line for line in run("ledger.py", "pace").splitlines()}
+    assert "82%" in pace["claude"] and "STALE: read 28h ago" in pace["claude"] and "STALE" not in pace["codex"]
+    board = run("board.py", str(state), "--once", "--width", "80")
+    assert board.count("last read") == 1 and "last read 28h ago" in board
+    routed = run("route.py", "1", "implementing", "--tags", "bug", "--desc", "x", "--no-tasks")
+    assert "claude quota read 28h ago" in routed and "codex quota read" not in routed
 
 
 def test_board_reads_operator_headings_and_shared_quota(tmp_path):

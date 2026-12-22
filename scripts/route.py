@@ -434,7 +434,8 @@ def pick_effort(p, stage, pol):
     return m["model"], eff
 
 
-def route(task, stage, tags, desc, events, pol, at=None, lookup=None, prev=None, providers=None):
+def route(task, stage, tags, desc, events, pol, at=None, lookup=None, prev=None, providers=None, quota=None):
+    """quota: the snapshot to use. By default it is the newest one in events."""
     providers = pol["models"] if providers is None else providers
     at = at or datetime.now(timezone.utc)
     events = before(events, at)
@@ -442,7 +443,7 @@ def route(task, stage, tags, desc, events, pol, at=None, lookup=None, prev=None,
     bucket, buckets, bsrc = classify(tags, desc, pol)
     grp = stage_group(stage, pol)
     rs = L.runs(events)
-    q = latest_quota(events)
+    q = quota or latest_quota(events)
     qst = quota_state(q, at, pol)
     q_ts = ts(q["ts"]) if q else None
     burn = burn_model(events, rs, pol, at)
@@ -658,11 +659,17 @@ def inputs(task, opt, lookup):
     return tags, desc
 
 
+def shared_quota(opt, at):
+    """The newest reading across the configured ledgers: quota belongs to the account, not the project."""
+    return None if opt.get("ledger") else L.latest_quota(before=at)
+
+
 def shadow(task, stage, real, kv, opt, pol, lookup):
     at = ts(opt["before"]) if opt.get("before") else datetime.now(timezone.utc)
     tags, desc = inputs(task, opt, lookup)
     events = load_events(opt.get("ledger") or ledger_path())
-    r = route(task, stage, tags, desc, events, pol, at=at, lookup=lookup, providers=config.load().providers)
+    r = route(task, stage, tags, desc, events, pol, at=at, lookup=lookup, providers=config.load().providers,
+              quota=shared_quota(opt, at))
     ev = {"ev": "shadow", "task": task, "stage": stage,
           "real": {"provider": real, "model": kv.get("model"), "effort": kv.get("effort")},
           "route": {"provider": r["provider"], "model": r["model"], "effort": r["effort"]},
@@ -700,7 +707,7 @@ def main(argv):
         at = ts(opt["at"]) if opt.get("at") else None
         r = route(task, pos[1], tags, desc, load_events(opt.get("ledger") or ledger_path()), pol,
                   at=at, lookup=lookup, prev=opt.get("prev"),
-                  providers=config.load().providers)
+                  providers=config.load().providers, quota=shared_quota(opt, at))
         if not opt.get("line"):
             print(json.dumps(r, ensure_ascii=False))
         print(summary_line(r))

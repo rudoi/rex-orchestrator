@@ -219,7 +219,7 @@ def quota_rows():
     for p in ledger.quota_pools(q):
         if p not in q:
             continue
-        r = dict(p=p, used=q[p], mark="", pace=None, left="", h5=None, h5left="")
+        r = dict(p=p, used=q[p], mark="", pace=None, left="", h5=None, h5left="", age=ledger.quota_age(q, p))
         if q.get(f"{p}_reset"):
             left = ledger.ts(q[f"{p}_reset"]) - now
             r["pace"] = round(q[p] - max(0.0, min(1.0, 1 - left / ledger.WEEK)) * 100) + 0
@@ -346,7 +346,7 @@ def draw(state, w, compact=0):
         for r in qrows:
             mc = R if r["mark"] == "▲" else C if r["mark"] == "▼" else ""
             pace = f" {mc}{r['mark']}{r['pace']:+d}{N}" if r["pace"] is not None else ""
-            parts.append(f"{PROV.get(r['p'], r['p'])} {r['used']}%{pace}")
+            parts.append(f"{PROV.get(r['p'], r['p'])} {r['used']}%{pace}" + (f" {R}{r['age']}h old{N}" if r["age"] is not None else ""))
         if compact == 2:
             out.append("")
         out.append(f" {B}QUOTA{N} " + f" {D}·{N} ".join(parts))
@@ -365,6 +365,8 @@ def draw(state, w, compact=0):
             if not narrow and r["h5left"]:
                 line += f" {D}↻{r['h5left']}{N}"
         out.append(line)
+        if r["age"] is not None:
+            out.append(f"   {R}↳ last read {r['age']}h ago: reader failing or loop stopped{N}")
 
     return out
 
