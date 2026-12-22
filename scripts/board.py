@@ -385,9 +385,9 @@ def main():
     while True:
         if not once:
             beat = inbox.health(state)
-            if beat and beat["age"] <= inbox.STALE_SECS:
-                watched = time.time()
-            elif time.time() - watched > inbox.STALE_SECS:
+            if beat:
+                watched = max(watched, time.time() - beat["age"])
+            if time.time() - watched > inbox.STALE_SECS:
                 watched = time.time()
                 watcher.ensure_panes(state)
         ts = shutil.get_terminal_size((80, 24))

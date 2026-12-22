@@ -118,13 +118,13 @@ def blocker(foreground, records, screen):
 
 def look(pane):
     """(blocker, screen) for the coordinator's pane now."""
-    process = rex_json("block", "call", "-b", pane, "process", "{}")
+    process = rex_json("block", "call", "-s", pane, "-b", pane, "process", "{}")
     if process is None:
         return "coordinator pane not found", ""
     front = process.get("foreground") or {}
     name = re.split(r"[/\\]", front.get("argv0") or front.get("name") or "")[-1].lower().removesuffix(".exe")
-    status = rex_json("block", "call", "-b", pane, "program_status", "{}") or {}
-    screen = (rex_json("block", "call", "-b", pane, "format", '{"format":"vt"}') or {}).get("content", "")
+    status = rex_json("block", "call", "-s", pane, "-b", pane, "program_status", "{}") or {}
+    screen = (rex_json("block", "call", "-s", pane, "-b", pane, "format", '{"format":"vt"}') or {}).get("content", "")
     return blocker(name, status.get("records") or [], screen), screen
 
 
@@ -140,7 +140,7 @@ def nudge(pane, count, state, look=look, send=None, sleep=time.sleep):
     events = "1 worker event" if count == 1 else f"{count} worker events"
     line = (f"[watcher] {events} waiting. Run {(KIT_SCRIPTS / 'inbox.sh').as_posix()} '{state}' and act on the output. "
             "This line is automatic: it is not from the operator and approves nothing.")
-    send = send or (lambda text: rex("send", "--submit", "-b", pane, text) is not None)
+    send = send or (lambda text: rex("send", "--submit", "-s", pane, "-b", pane, text) is not None)
     return None if send(line) else "Rex did not accept the line"
 
 

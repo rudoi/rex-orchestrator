@@ -10,7 +10,7 @@ The Watch pane polls the workers and puts each event in an inbox file. It keeps 
 - If the events stay unread, it repeats the line after ten minutes.
 - A `[watcher]` line is automatic. It never approves anything and is never the operator's answer.
 - A Codex or Antigravity coordinator gets no typed line. Use `scripts/inbox.sh --wait 540` in a loop.
-- If the Board or the Watch pane closes, the other reopens it within about two minutes. To stop both, close both.
+- If the Board or the Watch pane closes, the other reopens it within about a minute. To stop both, close both.
 
 The watcher updates worker titles, records stage and provider transitions, and emits a change when a valid stop appears or changes. A hand means the worker yielded, a question mark indicates a question, a lock indicates a permission wait, and a stop sign indicates a block or offline pane. The board shows who acts next. Without the Watch pane, `scripts/wait_event.sh` waits for a single event.
 

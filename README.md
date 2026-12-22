@@ -6,7 +6,7 @@ Run a coding-agent coordinator and a live board side by side in Rex. Workers run
 
 - **Rex** with its server running and the `rex` CLI available in your terminal.
 - **Claude Code** for the default coordinator and workers. **Codex CLI** and **Antigravity CLI** (`agy`) are optional.
-- **Git**, **Bash**, **Python 3.10+**, and **jq**. The launcher and Rex integration were developed on macOS and also run on Windows under Git Bash (see [Windows](#windows)). Running the tests also requires **pytest**. The tests use fake provider and Rex commands.
+- **Git**, **Bash**, **Python 3.10+**, and **jq**. The launcher and Rex integration were developed on macOS and also run on Windows under Git Bash (see [Windows](#windows)). Running the tests also requires **pytest**. The pane tests open temporary sessions on your running Rex server and close them afterwards. They are skipped when no server runs. Other tests use stand-in provider commands.
 - **Keitora** is the default task backend. Install its CLI separately and set it up for the repository. Confirm it can read tasks from your checkout with `keitora task list --json`. Any task CLI can be used through a wrapper that implements the [adapter contract](docs/task-adapters.md).
 
 ## Install
@@ -98,7 +98,7 @@ You can also skip the install and point `KIT` at the clone.
 
 Known limits on Windows:
 
-- CI runs the tests on Windows with a fake Rex. `launch.sh`, `restart_self.sh`, and the Watch pane have not been tried in real Rex panes there.
+- `launch.sh`, `restart_self.sh`, and the Watch pane have not been tried in real Rex panes on Windows.
 - Rex starts pane commands natively, so run `restart_self.sh` through Git Bash: `rex split ... -- "C:/Program Files/Git/bin/bash.exe" scripts/restart_self.sh ...`.
 - Codex installed through npm runs as `node.exe`, so Rex reports `node` for its pane. `tabs.sh` and `survey.sh` then cannot tell that the pane runs Codex: the ledger keeps the previous provider, and the Codex pane checks are skipped. A Codex install that runs as `codex.exe` is recognized. Claude Code (`claude.exe`) and Antigravity (`agy.exe`) are recognized.
 - `quota_snapshot.py` reads Antigravity through its CLI on Windows. Its Claude and Codex readers drive temporary Rex tabs and have not been tested on Windows.

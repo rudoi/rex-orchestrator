@@ -45,10 +45,8 @@ def main(argv):
                 time.sleep(1)
         with open(holder, "w", encoding="utf-8", newline="") as h:
             h.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} pid={os.getpid()} wt={os.path.basename(os.getcwd())} cmd={' '.join(command)}\n")
-        # Git Bash commands (sh, scripts) need its bash on Windows.
-        run = [portable.bash(), "-c", '"$@"', "_", *command] if portable.WINDOWS else command
         try:
-            code = subprocess.run(run, check=False).returncode
+            code = subprocess.run(portable.command(command), check=False).returncode
         except OSError as e:
             print(f"heavy_cargo: {e}", file=sys.stderr)
             code = 127
