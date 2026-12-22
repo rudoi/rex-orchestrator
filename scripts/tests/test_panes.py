@@ -41,7 +41,7 @@ class Env:
             (bin_ / name).write_text(f'#!/bin/bash\nexec -a {name} "{sys.executable}" "{SCRIPTS}/tests/stand_in_agent.py" "{prompt}"\n', encoding="utf-8")
             (bin_ / name).chmod(0o755)
         adapter = self.repo / "adapter"
-        adapter.write_text("#!/bin/bash\necho '{\"worktrees\":[{\"name\":\"repo\",\"state\":\"idle\"}]}'\n", encoding="utf-8")
+        adapter.write_text("#!/bin/bash\n[ \"$1\" != list ] || { echo '[]'; exit; }\necho '{\"worktrees\":[{\"name\":\"repo\",\"state\":\"idle\"}]}'\n", encoding="utf-8")
         adapter.chmod(0o755)
         self.git("init", "-q")
         self.git("commit", "-q", "--allow-empty", "-m", "x")
@@ -145,6 +145,17 @@ def test_a_stop_waits_for_the_draft_then_wakes_the_coordinator_once(env):
     lines = sent.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1 and lines[0].startswith("[watcher] 1 worker event waiting")
     assert "Approve the demo." in inbox.unread(env.state)[0]["text"]
+
+
+def test_survey_skips_a_deleted_worktree(env):
+    env.git("worktree", "add", "-q", str(env.tmp / "a-gone"))
+    env.git("worktree", "add", "-q", str(env.tmp / "b-kept"))
+    shutil.rmtree(env.tmp / "a-gone")
+    p = subprocess.run([BASH, str(SCRIPTS / "survey.sh"), env.session, str(env.repo)], capture_output=True, text=True,
+                       encoding="utf-8", env=env.env, timeout=60)
+    assert p.returncode == 0, p.stderr
+    assert [json.loads(line)["name"] for line in p.stdout.splitlines()] == ["repo", "b-kept"]
+    assert "a-gone: folder not found" in p.stderr
 
 
 @pytest.mark.parametrize("first,code", [("", 0), ("Hooks need review\r\n› 1. Trust all", 5), ("Do you trust this folder?\r\n› Yes", 5)])

@@ -33,6 +33,7 @@ done <<<"$blocks")
 
 while IFS= read -r path; do
   [ -n "$path" ] || continue
+  [ -d "$path" ] || { echo "survey: skipping $path: folder not found" >&2; continue; }
   name=$(basename "$path")
   branch=$(git -C "$path" branch --show-current)
   kw=$(jq -c --arg n "$name" '[.worktrees[]? | select(.name==$n)] | first // {}' <<<"$status")
