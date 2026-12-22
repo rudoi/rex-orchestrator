@@ -34,7 +34,7 @@ FAKE_KEITORA = r"""#!/bin/bash
 if [ "$1" = status ]; then
   printf '{"worktrees":[{"name":"wt1","state":"%s","last_change_age_s":5}]}\n' "$(cat "$FAKE_DIR/kstate")"
 elif [ "$1 $2" = "task show" ]; then
-  echo '{"id":21,"title":"trait parser","tags":["project","bug"]}'
+  echo '{"id":21,"title":"config parser","tags":["project","bug"]}'
 fi
 """
 
@@ -55,7 +55,7 @@ def env(tmp_path):
     wt.mkdir()
     git(wt, "init", "-q", "-b", "llm/x")
     git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
-    plan = wt / "plans" / "21-TraitRing"
+    plan = wt / "plans" / "21-ConfigParser"
     plan.mkdir(parents=True)
     (plan / "WORKFLOW_STATE.json").write_text(json.dumps({"work_number": "21", "stage": "plan", "branch": "llm/x"}), encoding="utf-8")
     state = tmp_path / "state"

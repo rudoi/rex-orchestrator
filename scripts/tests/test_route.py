@@ -68,7 +68,7 @@ def test_review_gate_goes_to_claude():
 
 
 def test_design_judgment_plan_goes_to_claude():
-    r = R.route(1, "plan", ["project", "vfx"], "rework the portal look", [quota()], policy(), at=AT)
+    r = R.route(1, "plan", ["project", "vfx"], "rework the settings look", [quota()], policy(), at=AT)
     assert r["provider"] == "claude" and r["bucket"] == "visual"
     assert "design-judgment plan" in r["reason"]
 
@@ -81,7 +81,7 @@ def test_bug_tag_makes_visual_work_code():
 
 
 def test_untagged_design_words_force_claude_plan():
-    r = R.route(1, "plan", ["project"], "pick the new shop look", [quota()], policy(), at=AT)
+    r = R.route(1, "plan", ["project"], "pick the new settings look", [quota()], policy(), at=AT)
     assert r["provider"] == "claude"
 
 

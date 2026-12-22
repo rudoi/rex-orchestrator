@@ -17,7 +17,7 @@ BASH = portable.bash()  # Git Bash on Windows (System32\bash.exe is WSL)
 @pytest.fixture
 def env(tmp_path):
     (tmp_path / "STATE.md").write_text("## Session\n\n- Worker session: `S=session-abc` (Rex).\n\n## Assignments\n\n### worker-a: free\n", encoding="utf-8")
-    (tmp_path / "assign.txt").write_text("wf /tmp/wts/worker-a 10 window-w1 pane-b1 percent rules\nwf /tmp/wts/worker-c 11 window-w2 pane-b2 ads\n", encoding="utf-8")
+    (tmp_path / "assign.txt").write_text("wf /tmp/wts/worker-a 10 window-w1 pane-b1 date rules\nwf /tmp/wts/worker-c 11 window-w2 pane-b2 export\n", encoding="utf-8")
     (tmp_path / "worker-b_ids.txt").write_text("window-ws pane-bs\n", encoding="utf-8")
     (tmp_path / "worker-b").mkdir()
     (tmp_path / "config.json").write_text(json.dumps({
@@ -51,7 +51,7 @@ def test_codex_dry_run_sends_enter_after_new(env):
     d, ctx = env
     o = run(env, "worker-c", "13", "codex", "gpt-6.3-astra", "high", str(ctx), "--dry-run").stdout
     assert o.index("/new") < o.index("send-key") < o.index("workflow 13")
-    assert "ads" in o  # desc kept from the existing line
+    assert "export" in o  # desc kept from the existing line
 
 
 def test_uses_ids_file_for_unassigned_worktree(env):

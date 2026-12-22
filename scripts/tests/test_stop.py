@@ -54,7 +54,7 @@ def put(wt, task, record, name="Foo", state=None):
 
 
 CODE = lambda task: {"tags": ["project", "bug"], "title": "fix"}  # noqa: E731
-VISUAL = lambda task: {"tags": ["project", "vfx"], "title": "portal look"}  # noqa: E731
+VISUAL = lambda task: {"tags": ["project", "vfx"], "title": "settings look"}  # noqa: E731
 UNKNOWN = lambda task: None  # noqa: E731
 
 

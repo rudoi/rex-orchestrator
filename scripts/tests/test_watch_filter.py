@@ -6,12 +6,12 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from watch_filter import Filter  # noqa: E402
 
-STAGE_TICK = 'CHANGE worker-f 15 🧪🔐 clarity ladders | stage=testing state=waiting stop=unknown(missing)'
-GATE = 'CHANGE worker-b 21 ❔✋ hub app feel | stage=none state=idle stop=gate needs=orchestrator was=user "Approve the #21 plan"'
-DONE = 'CHANGE worker-d 27 ❔✋ mobile dock skip | stage=none state=idle stop=done needs=orchestrator "merged"'
-QUESTION = 'CHANGE worker-f 15 ❔❓ clarity ladders | stage=none state=busy stop=unknown(missing)'
-OFFLINE = 'CHANGE worker-d 28 ❔⛔ ios deploy plugin check | stage=none state=offline stop=unknown(missing)'
-IDLE = 'CHANGE worker-a 10 ❔✋ percent stat rules | stage=none state=idle stop=unknown(missing) scrape="Esc to cancel"'
+STAGE_TICK = 'CHANGE worker-f 15 🧪🔐 retry limits | stage=testing state=waiting stop=unknown(missing)'
+GATE = 'CHANGE worker-b 21 ❔✋ settings page layout | stage=none state=idle stop=gate needs=orchestrator was=user "Approve the #21 plan"'
+DONE = 'CHANGE worker-d 27 ❔✋ menu link order | stage=none state=idle stop=done needs=orchestrator "merged"'
+QUESTION = 'CHANGE worker-f 15 ❔❓ retry limits | stage=none state=busy stop=unknown(missing)'
+OFFLINE = 'CHANGE worker-d 28 ❔⛔ release script check | stage=none state=offline stop=unknown(missing)'
+IDLE = 'CHANGE worker-a 10 ❔✋ date format rules | stage=none state=idle stop=unknown(missing) scrape="Esc to cancel"'
 
 
 def test_stage_tick_silent():
@@ -63,7 +63,7 @@ def test_dedupe_consecutive_identical():
 
 def test_error_line_wakes():
     f = Filter()
-    line = "CHANGE worker-c 11 ❔✋ ads | stage=none state=idle stop=unknown(missing) scrape=\"Error: x\""
+    line = "CHANGE worker-c 11 ❔✋ export | stage=none state=idle stop=unknown(missing) scrape=\"Error: x\""
     assert f.feed(line) == [line]
     assert f.feed("rex: error connecting") == ["rex: error connecting"]
 
@@ -116,7 +116,7 @@ def test_cli_logs_everything_prints_wakes(tmp_path):
 
 def test_waiting_without_stop_wakes_after_wait_secs():
     f = Filter(idle_secs=180, wait_secs=90)
-    line = "CHANGE worker-e 29 📝🔐 shadow splits | stage=plan state=waiting stop=unknown(missing)"
+    line = "CHANGE worker-e 29 📝🔐 log rotation | stage=plan state=waiting stop=unknown(missing)"
     assert f.feed(line, now=0) == []
     assert f.tick(now=60) == []
     out = f.tick(now=95)
@@ -133,8 +133,8 @@ def test_waiting_cleared_by_next_state():
 
 def test_short_busy_blip_keeps_idle_clock():
     f = Filter(idle_secs=600)
-    idle = "CHANGE project 26 🔨4/5✋ fire ring | stage=implementing state=idle stop=unknown(missing)"
-    busy = "CHANGE project 26 🔨4/5 fire ring | stage=implementing state=busy"
+    idle = "CHANGE project 26 🔨4/5✋ cache layer | stage=implementing state=idle stop=unknown(missing)"
+    busy = "CHANGE project 26 🔨4/5 cache layer | stage=implementing state=busy"
     f.feed(idle, now=0)
     for t in (200, 400):  # 80 s blips, like the 12/13 recap flicker
         f.feed(busy, now=t)
@@ -145,8 +145,8 @@ def test_short_busy_blip_keeps_idle_clock():
 
 def test_long_busy_stretch_resets_idle_clock():
     f = Filter(idle_secs=600)
-    idle = "CHANGE project 26 🔨4/5✋ fire ring | stage=implementing state=idle stop=unknown(missing)"
-    busy = "CHANGE project 26 🔨4/5 fire ring | stage=implementing state=busy"
+    idle = "CHANGE project 26 🔨4/5✋ cache layer | stage=implementing state=idle stop=unknown(missing)"
+    busy = "CHANGE project 26 🔨4/5 cache layer | stage=implementing state=busy"
     f.feed(idle, now=0)
     f.feed(busy, now=100)
     f.feed(idle, now=400)  # 300 s of real work
@@ -156,10 +156,10 @@ def test_long_busy_stretch_resets_idle_clock():
 
 def test_seed_rearms_stopped_and_idle_tabs(tmp_path):
     import os
-    (tmp_path / "project").write_text("project 26 🔨4/5✋ fire ring", encoding="utf-8")
-    (tmp_path / "worker-b").write_text("worker-b 30 🔍✋ clarity", encoding="utf-8")
+    (tmp_path / "project").write_text("project 26 🔨4/5✋ cache layer", encoding="utf-8")
+    (tmp_path / "worker-b").write_text("worker-b 30 🔍✋ search", encoding="utf-8")
     (tmp_path / "worker-b.stopfrag").write_text("stop=gate needs=user", encoding="utf-8")
-    (tmp_path / "worker-a").write_text("worker-a 31 🔨 grip", encoding="utf-8")
+    (tmp_path / "worker-a").write_text("worker-a 31 🔨 cache", encoding="utf-8")
     for n in ("project", "worker-b", "worker-a"):
         os.utime(tmp_path / n, (1000, 1000))
     f = Filter(idle_secs=600)

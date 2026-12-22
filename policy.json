@@ -354,23 +354,18 @@
     "keywords": {
       "prose": [
         "dialogue",
-        "lore",
         "writing",
         "voice",
         "narrative",
-        "quip",
-        "quips",
         "knowledge",
         "story",
         "script",
-        "intermission",
         "copywriting"
       ],
       "design": [
         "design",
         "feel",
         "ux",
-        "gameplay-design",
         "look"
       ],
       "visual": [
@@ -384,10 +379,7 @@
         "restyle",
         "palette",
         "lighting",
-        "glow",
-        "backdrop",
-        "backdrops",
-        "vfx-look"
+        "glow"
       ],
       "capture": [
         "capture",
@@ -446,8 +438,6 @@
         "audio",
         "sfx",
         "music",
-        "strudel",
-        "strudeland",
         "song"
       ]
     },

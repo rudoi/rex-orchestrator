@@ -172,7 +172,7 @@ class Filter:
         """Arm idle/waiting clocks from .tabs_last titles at startup, dated by file mtime.
 
         tabs.sh only prints a tab when its title changes, so after a Monitor restart a tab
-        that was already sitting idle would otherwise never be reported (12/13, Fire Ring).
+        that was already sitting idle would otherwise never be reported.
         """
         now = time.time() if now is None else now
         wts = None
