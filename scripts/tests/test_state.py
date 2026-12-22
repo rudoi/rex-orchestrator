@@ -16,13 +16,13 @@ SAMPLE = """# project orchestrator: live state
 
 ### worker-f: free (#15 merged). Held idle.
 
-### #10 percent stat rules: worker-a, claude opus high. Merge needs user.
+### #10 date format rules: worker-a, claude opus high. Merge needs user.
 
-### #16-#17 quest pages: PARKED. worker-f tab free.
+### #16-#17 help pages: PARKED. worker-f tab free.
   worker-d abc
   worker-a def
 
-### #11 vertical ads: worker-c, agy neon high.
+### #11 export button: worker-c, agy neon high.
 - Round 2: no copy.
 
 ## Done today
@@ -34,7 +34,7 @@ SAMPLE = """# project orchestrator: live state
 
 - Content review backlog stays parked.
 Design batch answered.
-- #20 hub UI.
+- #20 settings UI.
   continued note
 
 ## Holds
@@ -80,8 +80,8 @@ def test_assign_set_replaces_block_only(sd):
     run(sd, "assign-set", "worker-a", "#12 new thing: worker-a, codex worker-a high.\nNext: plan.")
     t = text(sd)
     assert "### #12 new thing: worker-a, codex worker-a high.\nNext: plan.\n" in t
-    assert "percent stat rules" not in t
-    assert "### worker-f: free" in t and "### #11 vertical ads" in t and "Round 2: no copy." in t
+    assert "date format rules" not in t
+    assert "### worker-f: free" in t and "### #11 export button" in t and "Round 2: no copy." in t
 
 
 def test_assign_set_idempotent(sd):
@@ -92,25 +92,25 @@ def test_assign_set_idempotent(sd):
 
 
 def test_assign_set_ignores_capitalised_mentions(sd):
-    run(sd, "assign-set", "worker-f", "#22 clarity: worker-f, codex.")
+    run(sd, "assign-set", "worker-f", "#22 search: worker-f, codex.")
     t = text(sd)
-    assert "### #22 clarity: worker-f, codex." in t
+    assert "### #22 search: worker-f, codex." in t
     assert "### worker-f: free" not in t
-    assert "### #16-#17 quest pages" in t and "worker-d abc" in t
+    assert "### #16-#17 help pages" in t and "worker-d abc" in t
 
 
 def test_assign_set_new_worktree_appends_in_section(sd):
-    run(sd, "assign-set", "worker-e", "#23 music: worker-e, claude.")
+    run(sd, "assign-set", "worker-e", "#23 docs: worker-e, claude.")
     t = text(sd)
-    assert t.index("#23 music") > t.index("### #11")
-    assert t.index("#23 music") < t.index("## Done today")
-    assert "\n\n### #23 music: worker-e, claude.\n\n## Done today" in t
+    assert t.index("#23 docs") > t.index("### #11")
+    assert t.index("#23 docs") < t.index("## Done today")
+    assert "\n\n### #23 docs: worker-e, claude.\n\n## Done today" in t
 
 
 def test_assign_free(sd):
     run(sd, "assign-free", "worker-c", "#11 merged")
     t = text(sd)
-    assert "### worker-c: free (#11 merged)" in t and "vertical ads" not in t
+    assert "### worker-c: free (#11 merged)" in t and "export button" not in t
     run(sd, "assign-free", "worker-c", "#11 merged")
     assert text(sd).count("worker-c: free") == 1
 
@@ -156,3 +156,15 @@ def test_other_content_preserved_byte_for_byte(sd):
     run(sd, "done-add", "#9 abc")
     after = text(sd)
     assert after.replace("- #9 abc, ", "- ") == before
+
+
+def test_operator_heading_is_the_needs_section(tmp_path, monkeypatch):
+    import config
+    import state as S
+    (tmp_path / "config.json").write_text('{"operator_names":["sam"]}', encoding="utf-8")
+    monkeypatch.delenv("ORCH_CONFIG", raising=False)
+    monkeypatch.setenv("ORCH_STATE", str(tmp_path))
+    lines = ["## Needs Sam", "", "- one", "", "## Queue (next up)", "", "- two"]
+    assert S.bullet_add(lines, "needs", "three")
+    assert lines.index("- three") < lines.index("## Queue (next up)")
+    assert not any(line == "## Needs you" for line in lines)

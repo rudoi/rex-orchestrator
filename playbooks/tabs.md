@@ -11,7 +11,9 @@ scripts/tabs.sh "$WORKER_SESSION" "$STATE_DIR/assign.txt" |
 
 The watcher updates worker titles, records stage and provider transitions, and emits a change when a valid stop appears or changes. A hand means the worker yielded, a question mark indicates a question, a lock indicates a permission wait, and a stop sign indicates a block or offline pane. The board shows who acts next. For a single blocking wake use `scripts/wait_event.sh`.
 
-Typed stops follow the [worker protocol](../docs/worker-stops.md). Pane text and task-backend turn state provide fallback signals.
+Typed stops follow the [worker protocol](../docs/worker-stops.md). Pane text and task-backend turn state provide fallback signals. A live spinner, or Claude waiting on its own background agents, counts as busy even when the backend says idle.
+
+Restarting the watcher re-arms tabs that stopped in the meantime. It does not repeat a stop it already reported.
 
 ## Title format
 

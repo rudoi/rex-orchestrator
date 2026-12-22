@@ -43,3 +43,22 @@ def test_report_reopened_column(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out.splitlines()
     reopened = {l.split()[2]: int(l.split()[-1]) for l in out if l.startswith("codex ")}
     assert reopened == {"plan": 0, "implementing": 1, "review_gate": 0}
+
+
+def test_latest_quota_takes_each_pool_from_its_newest_real_read(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    mine, other = tmp_path / "mine.jsonl", tmp_path / "other.jsonl"
+    mine.write_text(json.dumps({"ev": "quota", "ts": "2000-01-12T12:00:00Z", "a": 10, "a_read": "2000-01-12T08:00:00Z",
+                                "b": 50, "b_read": "2000-01-12T12:00:00Z", "b_reset": "2000-01-14T00:00:00Z"}) + "\n", encoding="utf-8")
+    other.write_text(json.dumps({"ev": "quota", "ts": "2000-01-12T11:00:00Z", "a": 30, "a_read": "2000-01-12T11:00:00Z",
+                                 "b": 40, "b_read": "2000-01-12T09:00:00Z"}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(L, "LEDGER", str(mine))
+    monkeypatch.setattr(L.config, "load", lambda *a: SimpleNamespace(quota_ledgers=[other, tmp_path / "missing.jsonl"]))
+    q = L.latest_quota()
+    assert (q["a"], q["b"], q["b_reset"]) == (30, 50, "2000-01-14T00:00:00Z")
+
+
+def test_latest_quota_without_snapshots(tmp_path, monkeypatch):
+    monkeypatch.setattr(L, "LEDGER", str(tmp_path / "none.jsonl"))
+    assert L.latest_quota() is None

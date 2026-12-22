@@ -50,3 +50,25 @@ def test_quota_collector_writes_alias_and_secondary_pool(monkeypatch, capsys):
     output = capsys.readouterr().out
     assert "helper=15" in output and "helper_5h=20" in output
     assert "helper_secondary=35" in output and "helper_read=" in output
+
+
+def test_board_reads_operator_headings_and_shared_quota(tmp_path):
+    import os
+    state, other = tmp_path / "state", tmp_path / "other.jsonl"
+    state.mkdir()
+    (state / "STATE.md").write_text("## Needs Sam\n\n- Pick a name\n\n## Queue (next up)\n\n- Check parser\n", encoding="utf-8")
+    (state / "config.json").write_text(json.dumps({"operator_names": ["sam"], "quota_ledgers": ["../other.jsonl"]}), encoding="utf-8")
+    other.write_text(json.dumps({"ev": "quota", "ts": "2000-02-01T10:00:00Z", "builder": 35}) + "\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "ORCH_CONFIG"}
+    out = subprocess.run([sys.executable, str(SCRIPTS / "board.py"), str(state), "--once", "--width", "80"], check=True,
+                         capture_output=True, text=True, encoding="utf-8", env={**env, "ORCH_STATE": str(state)}).stdout
+    assert "Pick a name" in out and "Check parser" in out and "35%" in out
+
+
+def test_claude_default_changes_only_the_model_line(tmp_path):
+    import os
+    path = tmp_path / "settings.json"
+    path.write_text('{\n  "env": {\n    "model": "keep"\n  },\n  "model": "sonnet"\n}\n', encoding="utf-8")
+    subprocess.run([sys.executable, str(SCRIPTS / "claude_default.py"), "opus"], check=True,
+                   env={**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path)})
+    assert path.read_text(encoding="utf-8") == '{\n  "env": {\n    "model": "keep"\n  },\n  "model": "opus"\n}\n'

@@ -17,7 +17,8 @@ Wake (printed):
     printed once, prefixed "WAITING <n>s"
   - busy blips shorter than BLIP_SECS (150) keep the idle clock running (recap/background shells)
   - on startup, tabs already idle/waiting/stopped per .tabs_last are re-armed (dated by mtime), so a
-    Monitor restart never drops a tab that stopped during the gap
+    Monitor restart never drops a tab that stopped during the gap. A tab whose title and stop are
+    unchanged since its last printed wake (.tabs_last/<tab>.reported) is not reported again
 Silent: stage ticks with stop=unknown(missing), brief 🔐 waiting states, single offline blips.
 Identical consecutive wake lines for the same tab are printed once.
 """
@@ -40,6 +41,37 @@ KIND_RE = re.compile(r"\bstop=([A-Za-z_]+)")
 NEEDS_RE = re.compile(r"\bneeds=(user|orchestrator)\b")
 ERR_RE = re.compile(r"error", re.I)
 PARSE_ERR_RE = re.compile(r"parse error", re.I)
+
+
+WAKE_TAB_RE = re.compile(r"^(?:(?:IDLE|WAITING) \d+s )?CHANGE (\S+) ")
+
+
+def tab_key(last_dir, name):
+    """The tab's current title and stop fragment, as tabs.sh last wrote them."""
+    def read(filename):
+        path = os.path.join(last_dir, filename)
+        if not os.path.exists(path):
+            return ""
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    return read(name) + "\t" + read(name + ".stopfrag")
+
+
+def mark_reported(last_dir, line):
+    """Remember that a wake was printed for this tab in its current state (survives restarts)."""
+    m = WAKE_TAB_RE.match(line)
+    if not m or not os.path.exists(os.path.join(last_dir, m.group(1))):
+        return
+    with open(os.path.join(last_dir, m.group(1) + ".reported"), "w", encoding="utf-8", newline="") as f:
+        f.write(tab_key(last_dir, m.group(1)))
+
+
+def already_reported(last_dir, name):
+    path = os.path.join(last_dir, name + ".reported")
+    if not os.path.exists(path):
+        return False
+    with open(path, encoding="utf-8") as f:
+        return f.read() == tab_key(last_dir, name)
 
 
 def _core(line):
@@ -140,7 +172,7 @@ class Filter:
         """Arm idle/waiting clocks from .tabs_last titles at startup, dated by file mtime.
 
         tabs.sh only prints a tab when its title changes, so after a Monitor restart a tab
-        that was already sitting idle would otherwise never be reported (12/13, Fire Ring).
+        that was already sitting idle would otherwise never be reported.
         """
         now = time.time() if now is None else now
         wts = None
@@ -161,6 +193,8 @@ class Filter:
             line = f"CHANGE {title} | seeded {frag}".rstrip()
             kind = KIND_RE.search(frag)
             kind = kind.group(1) if kind else "unknown"
+            if already_reported(last_dir, name):
+                continue
             if kind in WAKE_KINDS or NEEDS_RE.search(frag):
                 self.idle[name] = [since - self.idle_secs, line + " (stopped before restart)", False]
             elif "✋" in title:
@@ -202,6 +236,7 @@ def main():
             sys.stdout.write(ln + "\n")
             sys.stdout.flush()
             log.write(f"{stamp()} WAKE {ln}\n")
+            mark_reported(last, ln)
 
     # A reader thread instead of select() on stdin, which Windows only supports for sockets.
     lines = queue.Queue()

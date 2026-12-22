@@ -11,7 +11,7 @@ The reference [jq validator](validate-stop.jq) checks all nine fields. The reade
 | `stage` | `plan`, `refine`, `fracture`, `singletonize`, `loss_check`, `sequencing`, `implementing`, `testing`, `staging`, `review_gate`, `finalization`, or `complete`. |
 | `summary` | Short description of why the worker stopped. |
 | `options` | Array of objects with a nonblank `label` and boolean `recommended`. At most one can be recommended. |
-| `needs` | `user` or `orchestrator`. A screen request needs the orchestrator. A review gate needs the user. |
+| `needs` | `user` or `orchestrator`. A screen request needs the orchestrator. A review gate needs the user. The reader also accepts a name from the config's `operator_names` as `user`. |
 | `evidence` | Array of local paths, or an empty array. |
 | `commit` | Full lowercase commit SHA for the worker's current HEAD, or the verified integrated commit for `done`. |
 | `pr_url` | HTTPS URL or JSON null. Required for `done`. |

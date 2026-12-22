@@ -3,7 +3,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/portable.sh"
 HERE="$(native_path "$HERE")"   # these paths go into commands for other shells and programs
-KIT="$(dirname "$HERE")"
+KIT="$(dirname "$HERE")"         # the folder with ROLE.md: the clone, or a private folder whose scripts link here
+TEMPLATES="$(cd "$(dirname "$0")" && pwd -P)/../templates"
 
 usage() {
   cat <<'EOF'
@@ -11,6 +12,8 @@ Usage: orch.sh up [provider] [repo-dir]
        orch.sh board
        orch.sh cmd [provider] [repo-dir]
 Run from the project checkout, or set ORCH_REPO or pass repo-dir.
+`board` replaces the Board pane in this window. ORCH_RESUME=<session-id> makes `cmd claude`
+resume that conversation (restart_self.sh uses it).
 EOF
 }
 
@@ -23,12 +26,20 @@ quote_words() {
 }
 
 launch_cmd() {  # $1 driver, $2 quoting style
-  local prompt
+  local prompt line extra=()
+  while IFS= read -r line; do
+    line=${line%$'\r'}; [ -z "$line" ] || extra+=("$line")
+  done <<<"$("$ORCH_PYTHON" "$HERE/config.py" coordinator_args "$1")"
   prompt="You are the orchestrator. Read $KIT/ROLE.md and follow it on each turn. Run $HERE/briefing.sh --force and act on the briefing."
   case "$1" in
-    claude) set -- "$2" claude --append-system-prompt-file "$KIT/ROLE.md" "$prompt" ;;
-    codex) set -- "$2" codex -s workspace-write -a on-request --add-dir "$STATE_DIR" "$prompt" ;;
-    agy) set -- "$2" agy --add-dir "$STATE_DIR" -i "$prompt" ;;
+    claude)
+      if [ -n "${ORCH_RESUME:-}" ]; then
+        set -- "$2" claude ${extra[@]+"${extra[@]}"} --append-system-prompt-file "$KIT/ROLE.md" --resume "$ORCH_RESUME"
+      else
+        set -- "$2" claude ${extra[@]+"${extra[@]}"} --append-system-prompt-file "$KIT/ROLE.md" "$prompt"
+      fi ;;
+    codex) set -- "$2" codex -s workspace-write -a on-request --add-dir "$STATE_DIR" ${extra[@]+"${extra[@]}"} "$prompt" ;;
+    agy) set -- "$2" agy --add-dir "$STATE_DIR" ${extra[@]+"${extra[@]}"} -i "$prompt" ;;
     *) printf 'Unknown provider: %s\n' "$1" >&2; return 2 ;;
   esac
   if [ "$1" = ps ]; then printf '& '; fi
@@ -92,7 +103,7 @@ case "$1" in
     mkdir -p "$STATE_DIR"
     for file in STATE.md RULES.md assign.txt ledger.jsonl; do
       if [ ! -e "$STATE_DIR/$file" ]; then
-        (set -o noclobber; cat "$KIT/templates/$file" > "$STATE_DIR/$file")
+        (set -o noclobber; cat "$TEMPLATES/$file" > "$STATE_DIR/$file")
       fi
     done
     session=$(rex ls --json | jq -r '.sessions[] | select(.label=="orchestrator") | .session_id' | head -1)
@@ -110,7 +121,15 @@ case "$1" in
     ;;
   board)
     : "${REX_BLOCK:?run inside a Rex pane}"
-    session=$(rex whoami --json | jq -er '.session_id')
+    where=$(rex whoami --json)
+    session=$(jq -er '.session_id' <<<"$where")
+    window=$(jq -er '.window_id' <<<"$where")
+    # Replace the board in this window only: another orchestrator's window has its own.
+    old=$(rex session inspect "$session" --json | jq -r --arg w "$window" '.windows[] | select(.window_id==$w)
+      | .layers[]?.blocks[]? | select(.label=="Board") | .block_id')
+    for block in $old; do
+      [ "$block" = "$REX_BLOCK" ] || rex block close "$block" >/dev/null
+    done
     add_board "$session" "$REX_BLOCK"
     ;;
   cmd)  # for pasting into a pane: PowerShell syntax on Windows, where Rex panes run pwsh

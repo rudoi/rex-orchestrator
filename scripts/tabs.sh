@@ -115,36 +115,55 @@ while true; do
     fi
     # The task backend supplies the effective turn state.
     turn_state=$(jq -r --arg w "$wt" '[.worktrees[]? | select(.name==$w)] | first | .state // empty' <<<"$status")
-    # Read the agy pane footer when the task backend has no live turn signal.
     prov=$(provider_of "$blk")
-    if [ "$prov" = agy ] && { [ -z "$turn_state" ] || [ "$turn_state" = offline ]; }; then
+    # agy fires no task-backend hooks, so its pane footer is the better signal. An unrecognized
+    # footer keeps the backend's state when it has one.
+    if [ "$prov" = agy ]; then
       foot=$(rex capture -s "$S" -b "$blk" --trim 2>/dev/null | tail -n 12)
       # A permission prompt also shows "esc to cancel", so look for the prompt first.
       if grep -qE '↑/↓ Navigate|Allow [a-z ]+\?|Do you want to' <<<"$foot"; then turn_state=waiting
       elif grep -q 'esc to cancel' <<<"$(tail -n 3 <<<"$foot")"; then turn_state=busy
+      # A background command still running: "● [hh:mm:ss] <cmd> running" and "N task(s)".
+      elif grep -qE '^ *● \[[0-9:]+\] .* running$' <<<"$foot" && grep -qE '[0-9]+ task\(s\)' <<<"$foot"; then turn_state=busy
       elif grep -q 'for shortcuts' <<<"$(tail -n 3 <<<"$foot")"; then turn_state=idle
-      else turn_state=waiting; fi   # anything else (a prompt or dialog) needs a look
+      elif [ -z "$turn_state" ] || [ "$turn_state" = offline ]; then turn_state=waiting; fi   # a prompt or dialog: needs a look
+    fi
+    # The backend reads offline when a provider's hooks are off. Rex knows what the pane runs, so
+    # read a live provider's footer. Only a pane back at a shell (or unreadable) is offline.
+    if [ "$turn_state" = offline ] && { [ "$prov" = claude ] || [ "$prov" = codex ]; }; then
+      foot=$(rex capture -s "$S" -b "$blk" --trim 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 8)
+      if grep -q 'esc to interrupt' <<<"$foot"; then turn_state=busy
+      elif grep -qE 'to answer|enter submit|Allow [a-z ]+\?|Do you want to' <<<"$foot"; then turn_state=waiting
+      elif grep -qE 'for shortcuts|^❯|^›' <<<"$foot"; then turn_state=idle
+      fi
     fi
     flag=""
     if [ "$stage" != complete ]; then
       case "$turn_state" in idle) flag="✋" ;; waiting) flag="🔐" ;; offline) flag="⛔" ;; esac
     fi
     # Codex asks side questions mid-turn without firing a hook; read them off the pane.
-    pane=$(rex capture -s "$S" -b "$blk" --trim 2>/dev/null | tail -n 40)
-    # A Codex spinner can be fresher than the backend's last waiting signal.
-    if [ "$prov" = codex ] && [ "$turn_state" = waiting ] \
+    pane=$(rex capture -s "$S" -b "$blk" --trim 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 40)
+    # A live spinner is fresher than the backend's last waiting or idle signal.
+    if { [ "$prov" = codex ] || [ "$prov" = claude ]; } && { [ "$turn_state" = waiting ] || [ "$turn_state" = idle ]; } \
         && tail -n 8 <<<"$pane" | grep -q 'esc to interrupt' \
         && ! tail -n 15 <<<"$pane" | grep -qE 'to answer|enter submit'; then
+      turn_state=busy; flag=""
+    fi
+    # Claude waiting on its own background agents or shells shows no spinner; the turn still runs.
+    if [ "$prov" = claude ] && { [ "$turn_state" = waiting ] || [ "$turn_state" = idle ]; } \
+        && tail -n 15 <<<"$pane" | grep -qE 'Waiting for [0-9]+ background agent|[0-9]+ shells? still running|^ *◯ [a-z-]+ .* [0-9]+m? ?[0-9]+s' \
+        && ! tail -n 15 <<<"$pane" | grep -qE 'to answer|enter submit|Enter to select'; then
       turn_state=busy; flag=""
     fi
     # Claude AskUserQuestion menus write no STOP.json either ("Enter to select · ↑/↓ to navigate").
     if tail -n 15 <<<"$pane" | grep -qE 'to answer|enter submit|Enter to select|↑/↓ to navigate|↑/↓ Navigate'; then
       flag="❓"
     fi
-    # Check a newly written STOP even when the task backend provides no turn state.
+    # Check a newly written STOP even when the task backend provides no turn state. A busy worker's
+    # STOP is left over from before it continued.
     stopfrag=""
-    if [ -n "$flag" ] || [ -f "${sf%/*}/STOP.json" ] ||
-        compgen -G "$dir/plans/*-*/STOP.json" >/dev/null; then
+    if [ -n "$flag" ] || { [ "$turn_state" != busy ] && { [ -f "${sf%/*}/STOP.json" ] ||
+        compgen -G "$dir/plans/*-*/STOP.json" >/dev/null; }; }; then
       stopfrag=$("$ORCH_PYTHON" "$HERE/stop.py" read "$dir" "$id" --state "$sf" --out "$LAST/$wt.stop" <<<"$pane")
     fi
     if [ "$mode" = task ] && [[ "$id" =~ ^[1-9][0-9]*$ ]]; then

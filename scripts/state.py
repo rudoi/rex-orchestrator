@@ -33,13 +33,15 @@ def warn(msg):
 
 def find_section(lines, name):
     """(start, end): start = heading index, end = index of next '## ' heading (or len)."""
-    key = SECTIONS.get(name.lower(), name).lower()
+    title = SECTIONS.get(name.lower(), name)
+    key = title.lower()
+    settings = config.load()
     start = None
     for i, ln in enumerate(lines):
         if ln.startswith("## "):
             if start is not None:
                 return start, i
-            if key in ln[3:].lower():
+            if key in ln[3:].lower() or settings.heading_matches(ln[3:], title):
                 start = i
     return (start, len(lines)) if start is not None else (None, None)
 

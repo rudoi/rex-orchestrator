@@ -45,8 +45,24 @@ def parse_since(s):
 
 
 def merges(repo, since):
-    """Read landing commits from the configured local integration ref."""
-    ref = config.load(repo).integration_ref
+    """Landing commits on the configured local integration ref, or merged pull requests from the
+    GitHub CLI when the config sets "merge_source": "github" (one row per PR, so a rebase-merged
+    series is not listed commit by commit)."""
+    settings = config.load(repo)
+    if settings.data.get("merge_source") == "github":
+        out = sh(["gh", "pr", "list", "--state", "merged", "--limit", "200", "--search",
+                  f"merged:>={since.strftime('%Y-%m-%dT%H:%M:%SZ')}", "--json", "number,title,mergeCommit,mergedAt"], cwd=repo)
+        try:
+            prs = json.loads(out)
+        except json.JSONDecodeError:
+            prs = []
+        rows = []
+        for pr in sorted(prs, key=lambda p: p.get("mergedAt") or ""):
+            task = re.search(r"#([0-9]+)", pr["title"])
+            rows.append({"commit": ((pr.get("mergeCommit") or {}).get("oid") or "")[:9],
+                         "task": int(task[1]) if task else None, "subject": f"PR #{pr['number']} {pr['title']}"})
+        return rows
+    ref = settings.integration_ref
     out = sh(["git", "log", "--first-parent", f"--since={since.isoformat()}",
               "--format=%h%x09%s", ref, "--"], cwd=repo)
     rows = []
@@ -116,13 +132,14 @@ def filed(since, repo):
     except (OSError, ValueError, subprocess.SubprocessError):
         return ["Task adapter unavailable."]
     d = d if isinstance(d, list) else d.get("tasks", [])
+    tag = config.load(repo).data.get("report_tag")
     rows = []
     for t in d:
         c = t.get("created_at") or t.get("created") or ""
         try:
             cd = datetime.fromisoformat(c.replace(" ", "T")) if c else None
             cd = cd.replace(tzinfo=timezone.utc) if cd and not cd.tzinfo else cd
-            if cd and cd >= since:
+            if cd and cd >= since and (not tag or tag in (t.get("tags") or [])):
                 rows.append(t)
         except Exception:
             continue
@@ -134,8 +151,13 @@ def needs(state_dir):
         txt = open(os.path.join(state_dir, "STATE.md"), encoding="utf-8").read()
     except OSError:
         return []
-    m = re.search(r"## Needs you\n(.*?)\n## ", txt, re.S)
-    return [l.strip("- ").strip() for l in (m.group(1).splitlines() if m else []) if l.strip()]
+    settings, out, on = config.load(), [], False
+    for line in txt.splitlines():
+        if line.startswith("## "):
+            on = settings.heading_matches(line[3:], "Needs you")
+        elif on and line.strip():
+            out.append(line.strip("- ").strip())
+    return out
 
 
 def build(since, state_dir, repo):

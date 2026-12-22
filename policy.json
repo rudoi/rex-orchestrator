@@ -4,7 +4,7 @@
     "fable"
   ],
   "eligibility": {
-    "_comment": "Optional provider restrictions for stages and review gates. Keys use provider names from models.",
+    "_comment": "Optional provider restrictions for stages and review gates. Keys use provider names from models. opt_in_stages maps a provider to stages it runs only when a require preference names it. required_tags and excluded_tags limit which tasks the scheduler routes.",
     "stage_exclusions": {
       "agy": [
         "staging",
@@ -354,23 +354,18 @@
     "keywords": {
       "prose": [
         "dialogue",
-        "lore",
         "writing",
         "voice",
         "narrative",
-        "quip",
-        "quips",
         "knowledge",
         "story",
         "script",
-        "intermission",
         "copywriting"
       ],
       "design": [
         "design",
         "feel",
         "ux",
-        "gameplay-design",
         "look"
       ],
       "visual": [
@@ -384,10 +379,7 @@
         "restyle",
         "palette",
         "lighting",
-        "glow",
-        "backdrop",
-        "backdrops",
-        "vfx-look"
+        "glow"
       ],
       "capture": [
         "capture",
@@ -446,8 +438,6 @@
         "audio",
         "sfx",
         "music",
-        "strudel",
-        "strudeland",
         "song"
       ]
     },

@@ -6,16 +6,19 @@
 # codex/agy orchestrators run it by hand: briefing.sh --force
 case "${1:-}" in -h|--help) echo 'Usage: briefing.sh [--force]'; exit ;; esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
-. "$HERE/portable.sh"
-HOME_DIR="$(native_path "$(dirname "$HERE")")"
-STATE_DIR="$("$ORCH_PYTHON" "$HERE/config.py" state_dir)" || exit
-RULES="$("$ORCH_PYTHON" "$HERE/config.py" merge_rules)" || exit
 source_kind=manual
-if [ "${1:-}" != "--force" ]; then
+if [ "${1:-}" != "--force" ]; then   # the hook fires in every session: leave the others early
   input=$(cat)
+  case "$input" in *orchestrator*) ;; *) exit 0 ;; esac
+fi
+. "$HERE/portable.sh"
+if [ "${1:-}" != "--force" ]; then
   [ "$(jq -r '.agent_type // empty' <<<"$input" 2>/dev/null)" = orchestrator ] || exit 0
   source_kind=$(jq -r '.source // "startup"' <<<"$input")
 fi
+HOME_DIR="$(native_path "$(dirname "$HERE")")"
+STATE_DIR="$("$ORCH_PYTHON" "$HERE/config.py" state_dir)" || exit
+RULES="$("$ORCH_PYTHON" "$HERE/config.py" merge_rules)" || exit
 
 cap() { head -c "$1"; }   # SessionStart output is capped at 10,000 characters overall
 
@@ -27,7 +30,7 @@ case "$source_kind" in
 esac
 echo
 
-pollers=$("$ORCH_PYTHON" "$HERE/portable.py" procs 'orchestrator/scripts/tabs.sh|rex-orchestrate/scripts/tabs.sh' 2>/dev/null)
+pollers=$("$ORCH_PYTHON" "$HERE/portable.py" procs 'orchestrator/scripts/tabs.sh' 2>/dev/null | tr '\\' / | grep -F -- "$STATE_DIR/assign.txt")
 live=$(grep -cE '^(wf|task) ' "$STATE_DIR/assign.txt" 2>/dev/null); live=${live:-0}
 echo "## Watch"
 if [ -n "$pollers" ]; then
