@@ -107,3 +107,37 @@ def test_routing_accepts_renamed_provider_from_config(project):
     pick = json.loads(result.stdout.splitlines()[0])
     assert pick["provider"] == "reviewer"
     assert [c["provider"] for c in pick["candidates"] if c["eligible"]] == ["reviewer"]
+
+
+def test_config_beside_state_serves_commands_outside_a_checkout(project, tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / config.STATE_CONFIG).write_text(json.dumps({
+        "repo": str(project), "operator_names": ["Sam"], "quota_ledgers": ["../other/ledger.jsonl"],
+    }), encoding="utf-8")
+    monkeypatch.setenv("ORCH_STATE", str(state))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    settings = config.load(outside)
+    assert settings.worktrees == [project] and settings.state_dir == state
+    assert settings.is_operator("sam") and settings.is_operator("user") and not settings.is_operator("orchestrator")
+    assert settings.heading_matches("Needs Sam (now)", "Needs you") and not settings.heading_matches("Needs review", "Needs you")
+    assert settings.quota_ledgers == [tmp_path / "other" / "ledger.jsonl"]
+
+
+def test_explicit_config_wins_over_the_one_beside_state(project, tmp_path, monkeypatch):
+    (tmp_path / config.STATE_CONFIG).write_text('{"worker_session":"beside"}', encoding="utf-8")
+    explicit = tmp_path / "explicit.json"
+    explicit.write_text('{"worker_session":"explicit"}', encoding="utf-8")
+    monkeypatch.setenv("ORCH_STATE", str(tmp_path))
+    assert config.load(project).worker_session == "beside"
+    monkeypatch.setenv("ORCH_CONFIG", str(explicit))
+    assert config.load(project).worker_session == "explicit"
+
+
+@pytest.mark.parametrize("data", [{"operator_names": "sam"}, {"quota_ledgers": [1]}])
+def test_malformed_lists_are_rejected(project, data):
+    (project / config.CONFIG_NAME).write_text(json.dumps(data), encoding="utf-8")
+    settings = config.load(project)
+    with pytest.raises(ValueError):
+        settings.operator_names, settings.quota_ledgers

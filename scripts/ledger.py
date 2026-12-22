@@ -45,22 +45,43 @@ def append(ev):
     print(json.dumps(ev, ensure_ascii=False))
 
 
-def load(since=None):
+def load(since=None, path=None):
     out = []
-    if not os.path.exists(LEDGER):
+    path = path or LEDGER
+    if not os.path.exists(path):
         return out
-    for line in open(LEDGER, encoding="utf-8"):
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            e = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if since and ts(e["ts"]) < since:
-            continue
-        out.append(e)
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if since and ts(e["ts"]) < since:
+                continue
+            out.append(e)
     return out
+
+
+def latest_quota():
+    """The newest reading of each quota pool, or None. Quota belongs to the account, so this also
+    reads the ledgers in the config's quota_ledgers. A snapshot copies forward a pool it could not
+    read, so each pool comes from the snapshot with its latest real read (<pool>_read)."""
+    paths = {os.path.realpath(p): p for p in [LEDGER, *map(str, config.load().quota_ledgers)]}
+    events = [e for p in paths.values() for e in load(path=p) if e.get("ev") == "quota" and e.get("ts")]
+    if not events:
+        return None
+    events.sort(key=lambda e: ts(e["ts"]))
+    merged = {"ev": "quota", "ts": events[-1]["ts"]}
+    for pool in dict.fromkeys(name for e in reversed(events) for name in quota_pools(e)):
+        best = max((e for e in events if pool in e),
+                   key=lambda e: (ts(e.get(f"{pool}_read") or e["ts"]), ts(e["ts"])))
+        for suffix in ("", "_read", "_reset", "_5h", "_5h_reset"):
+            if pool + suffix in best:
+                merged[pool + suffix] = best[pool + suffix]
+    return merged
 
 
 KEY = __import__("re").compile(r"^[A-Za-z_][A-Za-z0-9_-]*=")
@@ -185,9 +206,8 @@ def report(args):
         for p, c in sorted(agg.items()):
             print(f"  {p:34} " + ", ".join(f"{k} x{v}" for k, v in sorted(c.items())))
 
-    quotas = [e for e in events if e.get("ev") == "quota"] or [e for e in load() if e.get("ev") == "quota"]
-    if quotas:
-        q = quotas[-1]
+    q = latest_quota()
+    if q:
         print(f"\nQuota (snapshot {q['ts']}):")
         for p in quota_pools(q):
             if p not in q:
@@ -211,10 +231,9 @@ def report(args):
 
 def pace(args):
     """One short line per provider: used %, pace vs week, time to reset."""
-    quotas = [e for e in load() if e.get("ev") == "quota"]
-    if not quotas:
+    q = latest_quota()
+    if not q:
         return
-    q = quotas[-1]
     for p in quota_pools(q):
         if p not in q:
             continue

@@ -117,9 +117,10 @@ def read(path, default=""):
 
 def section(state, name):
     out, on = [], False
+    settings = config.load()
     for line in read(os.path.join(state, "STATE.md")).splitlines():
         if line.startswith("## "):
-            on = line == f"## {name}"
+            on = settings.heading_matches(line[3:], name)
             continue
         if on and line.strip():
             out.append(line)
@@ -134,8 +135,33 @@ def plain(md):
     return md.strip()
 
 
-def running(pattern):
+def ere(text):
+    """Escape literal text for pgrep's extended regex (re.escape also escapes harmless characters)."""
+    return re.sub(r"([\\.+*?()\[\]{}|^$])", r"\\\1", text)
+
+
+def running(script, state=None):
+    """Whether a kit script runs, for this state directory when one is given."""
+    pattern = script
+    if state:
+        pattern += ".*" + ere(str(state).replace("\\", "/").rstrip("/") + "/")
     return bool(portable.processes(pattern))
+
+
+def screen_holders(state):
+    """{worktree: pid} for running processes that match the config's screen_process."""
+    rule_ = config.load().screen_process
+    if not rule_:
+        return {}
+    names = {a["wt"] for a in assignments(state)} | {p.name for p in config.load().worktrees}
+    found = {}
+    for row in portable.processes(ere(rule_["match"])):
+        pid, _, command = row.partition(" ")
+        if any(text in command for text in rule_.get("exclude", [])):
+            continue
+        parts = command.replace("\\", "/").split("/")
+        found.setdefault(next((part for part in parts if part in names), "?"), f"pid {pid}")
+    return found
 
 
 def assignments(state):
@@ -184,10 +210,10 @@ def stop_text(st):
 
 
 def quota_rows():
-    qs = [e for e in ledger.load() if e.get("ev") == "quota"]
-    if not qs:
+    q = ledger.latest_quota()
+    if not q:
         return None, []
-    q, rows, now = qs[-1], [], ledger.now()
+    rows, now = [], ledger.now()
     for p in ledger.quota_pools(q):
         if p not in q:
             continue
@@ -222,7 +248,7 @@ def draw(state, w, compact=0):
         if compact == 2:
             return [""] + r_
         return [""] + r_ + [""]
-    poll = f"{G}●{N}" if running("scripts/tabs.sh") else f"{R}○{N}"
+    poll = f"{G}●{N}" if running("scripts/tabs.sh", state) else f"{R}○{N}"
     quota_on = f"{G}●{N}" if running("scripts/quota_loop.sh") else f"{D}○{N}"
     clock = time.strftime("%H:%M")
     if narrow:
@@ -266,8 +292,13 @@ def draw(state, w, compact=0):
                 out.append(f"   {st[0]}{line}{N}")
 
     fc = [plain(x) for x in section(state, "Screen")]
-    if fc:
-        out += sec("SCREEN", w)
+    holders = screen_holders(state)
+    if fc or holders or config.load().screen_process:
+        out += sec("SCREEN", w, B + R if holders else B)
+    if not holders and config.load().screen_process:
+        out.append(f" {G}free now{N}")
+    if holders:
+        out.append(f" {R}in use:{N} " + ", ".join(f"{k} ({v})" for k, v in holders.items()) + f" {D}hands off{N}")
     for x in (fc or []):
         lines = wrap(x, w - 3, 1 if compact else 2)
         out.append(f" {D}•{N} {lines[0]}")

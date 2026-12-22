@@ -8,10 +8,11 @@
 #   context    file whose text is sent as the dispatch prompt after /workflow <id> ($workflow for codex/agy)
 # Env: ORCH_STATE (state dir), S (Rex worker session; default: configured worker_session).
 # --dry-run prints every action and sends/writes nothing. Claim the task first (tasks.py claim).
-# The agent must already be running in the tab (providers.md); this resets and dispatches only.
+# A bare shell in the pane gets the provider launched first (launch.sh). Another provider or program
+# stops the dispatch: swap it first (providers.md).
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
-usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 . "$HERE/portable.sh"
 STATE_DIR="$("$ORCH_PYTHON" "$HERE/config.py" state_dir)" || exit
@@ -62,7 +63,9 @@ fi
 [ -n "$WTPATH" ] && [ -n "$WIN" ] && [ -n "$BLK" ] || { echo "dispatch.sh: cannot resolve path/window/block for $WT (assign.txt, ${WT}_ids.txt)" >&2; exit 1; }
 if [ -z "$DESC" ]; then
   DESC=${OLDDESC:-}
-  [ -n "$DESC" ] || DESC=$("$ORCH_PYTHON" "$HERE/tasks.py" show "$ID" 2>/dev/null | jq -r '.title // empty' | awk '{print $1,$2,$3}')
+  [ -n "$DESC" ] || DESC=$("$ORCH_PYTHON" "$HERE/tasks.py" show "$ID" 2>/dev/null | jq -r '.title // empty' | sed -E 's/^[A-Za-z0-9_-]+: *//' | awk '
+    BEGIN { split("the a an to of on in for and with by from into at is are", w, " "); for (i in w) skip[w[i]]=1 }
+    { n=0; out=""; for (i=1; i<=NF && n<3; i++) if (!(tolower($i) in skip)) { out=out (n ? " " : "") $i; n++ } print out }')
   DESC=${DESC:-task}
 fi
 
@@ -98,14 +101,20 @@ codex_model() {
   key s; nap 2                              # s = this session only (config default untouched)
 }
 
+# Make sure the provider runs in the pane (a Rex process query, not a screen scrape).
+lflags=(--worktree "$WTPATH"); [ "$DRY" = 0 ] || lflags+=(--dry-run)
+"$HERE/launch.sh" "$S" "$BLK" "$PROV" "$MODEL" "$EFFORT" "${lflags[@]}" || {
+  echo "dispatch.sh: launch.sh failed; nothing sent" >&2; exit 1; }
+
 CTXTEXT=$(cat "$CTX")
+NOTE=$("$ORCH_PYTHON" "$HERE/config.py" dispatch_note) || exit
 if [ "$MODE" = wf ]; then
   # Put context on the same submitted turn so planning sees it.
   CTXTEXT="$CTXTEXT
 
-Before yielding for a gate, question, screen request, block, or completion, publish a valid STOP.json in the assigned plan directory. Keep review evidence local."
+Before yielding for a gate, question, screen request, block, or completion, publish a valid STOP.json in the assigned plan directory. Keep review evidence local.${NOTE:+ $NOTE}"
 else
-  CTXTEXT="Task #$ID. Leave task state to the orchestrator. Before yielding for a gate, question, or block, publish a valid STOP.json in the assigned plan directory. Finish with RESULT #$ID: done or RESULT #$ID: blocked - <reason>.
+  CTXTEXT="Task #$ID. Leave task state to the orchestrator. Before yielding for a gate, question, or block, publish a valid STOP.json in the assigned plan directory. Finish with RESULT #$ID: done or RESULT #$ID: blocked - <reason>.${NOTE:+ $NOTE}
 
 $CTXTEXT"
 fi
@@ -115,6 +124,9 @@ case "$DRIVER" in
     # Set the session model/effort (a bare /clear keeps whatever the tab ran last).
     send "/model $MODEL"; nap 4
     send "/effort $EFFORT"; nap 3
+    # /model also rewrites the default model in Claude Code's settings: put the configured one back.
+    default_model=$("$ORCH_PYTHON" "$HERE/config.py" claude_default_model) || exit
+    [ -z "$default_model" ] || run "$ORCH_PYTHON" "$HERE/claude_default.py" "$default_model"
     ;;
   codex)
     send "/new"; nap 3
@@ -137,7 +149,7 @@ fi
 # picker, so dispatch cannot set it; a mismatch means the trial label would be wrong).
 if [ "$DRY" != 1 ]; then
   sleep 4
-  shown=$(rex capture -s "$S" -b "$BLK" --trim 2>/dev/null | grep -i -o -E 'gpt-[0-9.]+-?[a-z ]+[a-z]+ (low|medium|high|xhigh)|opus|sonnet|haiku|gemini [0-9] [a-z]+' | tail -1)
+  shown=$(rex capture -s "$S" -b "$BLK" --trim 2>/dev/null | tail -n 6 | grep -i -o -E 'gpt-[0-9.]+-?[a-z ]+[a-z]+ (low|medium|high|xhigh)|opus|sonnet|haiku|gemini [0-9] [a-z]+' | tail -1)
   want=$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]' | sed 's/^gpt-//')
   if ! printf '%s' "$shown" | tr '[:upper:]' '[:lower:]' | grep -q -- "$want"; then
     echo "dispatch.sh: WARNING tab shows '$shown', not $MODEL. Set the model by hand (codex: /model, pick, s = session only) and fix the ledger line." >&2

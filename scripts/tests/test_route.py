@@ -483,3 +483,49 @@ def test_ledger_kv_keeps_quoted_reason_with_equals():
     assert L.kv(["model=m", "effort=high", "planning >= high; small"]) == {
         "model": "m", "effort": "high", "text": "planning >= high; small"}
     assert L.kv(["claude_read=2000-01-13T05:00:00Z"]) == {"claude_read": "2000-01-13T05:00:00Z"}
+
+
+# ------------------------------------------------------------- scope tags, opt-in stages and continuity
+
+def with_eligibility(pol, **keys):
+    pol["eligibility"] = {**pol.get("eligibility", {}), **keys}
+    return pol
+
+
+def test_required_and_excluded_tags():
+    pol = with_eligibility(policy(), required_tags=["project"], excluded_tags=["archive"])
+    assert R.route(1, "implementing", TAGS, "", [quota()], pol, at=AT)["provider"]
+    for tags in ([], ["bug"], ["project", "archive"]):
+        r = R.route(1, "implementing", tags, "", [quota()], pol, at=AT)
+        assert r["provider"] is None and r["escalate"]
+
+
+def test_opt_in_stage_needs_a_scoped_requirement_and_still_checks_caps():
+    req = {"id": "docs-only", "kind": "require", "effective": "2000-01-01T00:00:00Z",
+           "provider": "agy", "scope": {"stages": ["plan"], "buckets": ["sim"]}}
+    pol = with_eligibility(policy(prefs=[req]), opt_in_stages={"agy": ["plan"]})
+    sim = ["project", "sim"]
+    assert R.route(1, "plan", sim, "", [quota()], pol, at=AT)["provider"] == "agy"
+    assert not cand(R.route(1, "plan", TAGS, "", [quota()], pol, at=AT), "agy")["eligible"]
+    capped = R.route(1, "plan", sim, "", [quota(agy=98)], pol, at=AT)
+    assert capped["provider"] is None and capped["escalate"]
+
+
+def test_continuity_resolves_close_call_only_with_fresh_headroom():
+    pol = policy()
+    pol["escalation"]["margin"] = 1
+    earlier = run_events(1, "a", "claude", "implementing", AT - timedelta(hours=2))
+    # Halfway through an 85% target week. Include this run's burn and any live reservations.
+    pol["pacing"]["default_burn_pct"]["claude"]["implementing"] = 0.5
+
+    def decide(q, extra=()):
+        return R.route(1, "testing", TAGS, "", earlier + [q] + list(extra), pol, at=AT)
+
+    ok = decide(quota(claude=42))
+    assert ok["provider"] == "claude" and not ok["escalate"] and "continuity with room" in ok["reason"]
+    assert decide(quota(claude=42.1))["escalate"]
+    live = run_events(2, "b", "claude", "implementing", AT - timedelta(minutes=5))
+    assert decide(quota(claude=42), live)["escalate"]
+    stale = decide(quota(claude=34, codex_read=iso(AT - timedelta(hours=10))))
+    assert any("stale quota" in w for w in stale["escalate_why"])
+    assert decide(quota(claude=98))["provider"] != "claude"

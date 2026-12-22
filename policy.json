@@ -4,7 +4,7 @@
     "fable"
   ],
   "eligibility": {
-    "_comment": "Optional provider restrictions for stages and review gates. Keys use provider names from models.",
+    "_comment": "Optional provider restrictions for stages and review gates. Keys use provider names from models. opt_in_stages maps a provider to stages it runs only when a require preference names it. required_tags and excluded_tags limit which tasks the scheduler routes.",
     "stage_exclusions": {
       "agy": [
         "staging",

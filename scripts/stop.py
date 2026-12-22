@@ -20,6 +20,7 @@ Nothing here grants approval or permission; it only says who should look next.
 Reclassification (policy.json `stops`): a plan-approval gate marked needs=user is shown as
 needs=orchestrator unless the task's tags fall in a design bucket or its summary/options name design
 or scope. No other stop is ever reclassified, and the file's value stays visible as was=user.
+A `needs` value listed in the config's operator_names is read as "user".
 """
 import config
 import glob
@@ -208,6 +209,9 @@ def read(worktree, task, state_file=None, pane=None, pol=None, lookup=None):
         try:
             with open(path, encoding="utf-8") as f:
                 rec = json.load(f)
+            # Workers may name the operator; everything after this line says "user".
+            if isinstance(rec, dict) and config.load(worktree).is_operator(rec.get("needs")):
+                rec["needs"] = "user"
             bad = validate(rec)
             if bad:
                 why = f"invalid: {bad}"

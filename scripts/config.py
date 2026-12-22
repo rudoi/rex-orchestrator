@@ -12,6 +12,7 @@ KIT = Path(__file__).resolve().parents[1]
 CONFIG_NAME = ".rex-orchestrator.json"
 DRIVERS = ("claude", "codex", "agy")
 DEFAULT_PROVIDERS = {driver: driver for driver in DRIVERS}
+STATE_CONFIG = "config.json"
 
 
 def git_path(repo, *args):
@@ -45,6 +46,49 @@ class Config:
     @property
     def merge_rules(self):
         return self.resolve(self.data.get("merge_rules", self.state_dir / "RULES.md"))
+
+    def _strings(self, key):
+        value = self.data.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(v, str) and v for v in value):
+            raise ValueError(f"{key} must be an array of nonempty strings")
+        return value
+
+    @property
+    def operator_names(self):
+        """Names besides "user" that worker stops and STATE.md headings use for the operator."""
+        return [name.casefold() for name in self._strings("operator_names")]
+
+    def is_operator(self, name):
+        return isinstance(name, str) and name.casefold() in ("user", *self.operator_names)
+
+    def heading_matches(self, title, name):
+        """Whether a STATE.md heading is the named section: "Queue (next up)" is "Queue", and
+        "Needs <operator name>" is "Needs you"."""
+        title, name = title.strip().casefold(), name.casefold()
+        names = [name] if name != "needs you" else [name, *(f"needs {n}" for n in self.operator_names)]
+        return any(title == n or title.startswith(n + " (") for n in names)
+
+    @property
+    def quota_ledgers(self):
+        """Ledgers of other orchestrators that share this account's provider quota."""
+        return [self.resolve(p) for p in self._strings("quota_ledgers")]
+
+    @property
+    def screen_process(self):
+        """{"match": text, "exclude": [text, ...]}: a process that holds the screen while it runs."""
+        value = self.data.get("screen_process") or {}
+        if value and (not isinstance(value, dict) or not isinstance(value.get("match"), str) or not value["match"]
+                      or not isinstance(value.get("exclude", []), list)):
+            raise ValueError("screen_process needs a match string and an optional exclude array")
+        return value
+
+    def driver_args(self, key, driver):
+        """Extra CLI arguments for a driver from worker_args or coordinator_args."""
+        value = self.data.get(key, {})
+        args = value.get(driver, []) if isinstance(value, dict) else None
+        if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
+            raise ValueError(f"{key} must map drivers to arrays of arguments")
+        return [str(Path(a).expanduser()) if a.startswith("~/") else a for a in args]
 
     @property
     def integration_ref(self):
@@ -98,10 +142,22 @@ def load(repo=None):
     if common and common.name == ".git":
         root = common.parent
     explicit = os.environ.get("ORCH_CONFIG")
-    path = Path(explicit).expanduser().resolve() if explicit else root / CONFIG_NAME
+    state = os.environ.get("ORCH_STATE")
+    beside_state = Path(state).expanduser().resolve() / STATE_CONFIG if state else None
+    if explicit:
+        path = Path(explicit).expanduser().resolve()
+    elif beside_state and beside_state.is_file():
+        path = beside_state
+    else:
+        path = root / CONFIG_NAME
+        if path.is_symlink():  # relative paths resolve beside the real file
+            path = path.resolve()
     data = json.loads(path.read_text(encoding="utf-8")) if explicit or path.is_file() else {}
     if not isinstance(data, dict):
         raise ValueError("configuration must be a JSON object")
+    if common is None and data.get("repo"):  # called from outside any checkout
+        root = (path.parent / Path(data["repo"]).expanduser()).resolve()
+        common = git_path(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
     return Config(root, path, common, data)
 
 
@@ -110,8 +166,9 @@ def main():
     parser.add_argument("--repo", help="checkout used for configuration discovery")
     parser.add_argument("key", choices=(
         "repo", "path", "state_dir", "worker_session", "merge_rules", "routing_policy", "worktrees", "providers", "driver",
+        "worker_args", "coordinator_args", "dispatch_note", "claude_default_model", "trust_workers",
     ))
-    parser.add_argument("name", nargs="?", help="provider alias for the driver query")
+    parser.add_argument("name", nargs="?", help="provider alias for driver, or CLI driver for worker_args and coordinator_args")
     args = parser.parse_args()
     try:
         settings = load(args.repo)
@@ -119,6 +176,12 @@ def main():
             value = settings.providers.get(args.name)
             if value is None:
                 raise ValueError(f"unknown provider: {args.name}")
+        elif args.key in ("worker_args", "coordinator_args"):
+            value = settings.driver_args(args.key, args.name)
+        elif args.key == "trust_workers":
+            value = "1" if settings.data.get("trust_workers") is True else ""
+        elif args.key in ("dispatch_note", "claude_default_model"):
+            value = settings.data.get(args.key, "")
         else:
             value = getattr(settings, args.key)
         if isinstance(value, dict):

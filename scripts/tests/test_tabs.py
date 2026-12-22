@@ -191,3 +191,33 @@ def test_windows_pane_process_and_crlf_assignments(env):
     assert OLD_FORMAT.match(line) and line.split(" | ")[0].endswith(" parser")
     ledger_file = env["state"] / "ledger.jsonl"
     assert json.loads(ledger_file.read_text(encoding="utf-8").splitlines()[0])["provider"] == "codex"
+
+
+def as_claude(env):
+    (env["tmp"] / "bin" / "rex").write_text(FAKE_REX.replace('"argv0":"codex"', '"argv0":"claude"'), encoding="utf-8", newline="\n")
+
+
+@pytest.mark.parametrize("pane,state", [
+    ("Working (esc to interrupt)\n", "busy"), ("Do you want to run this?\n", "waiting"),
+    ("❯ \n  ? for shortcuts\n\n\n", "idle"), ("~/project $\n", "offline"),
+])
+def test_offline_backend_reads_the_pane_of_a_live_provider(env, pane, state):
+    as_claude(env)
+    (env["tmp"] / "kstate").write_text("offline", encoding="utf-8")
+    (env["tmp"] / "pane").write_text(pane, encoding="utf-8")
+    assert OLD_FORMAT.match(run(env)[0]).group(6) == state
+
+
+def test_claude_waiting_on_background_agents_is_busy(env):
+    as_claude(env)
+    (env["tmp"] / "pane").write_text("Waiting for 2 background agents\n❯ \n", encoding="utf-8")
+    line = run(env)[0]
+    assert OLD_FORMAT.match(line).group(6) == "busy" and not MONITOR_GREP.search(line)
+    (env["tmp"] / "pane").write_text("2 shells still running\n1 question · to answer\n❯ \n", encoding="utf-8")
+    assert "❓" in run(env)[0]
+
+
+def test_operator_name_in_a_stop_reads_as_user(env):
+    (env["state"] / "config.json").write_text(json.dumps({"repo": str(env["wt"]), "operator_names": ["sam"]}), encoding="utf-8")
+    stop(env, kind="question", summary="Keep it?", needs="sam")
+    assert run(env)[0].endswith('stop=question needs=user "Keep it?"')

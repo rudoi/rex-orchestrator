@@ -10,7 +10,8 @@ Tags and description default to the task adapter (tags + title), cached in the s
 ledger.sh dispatch runs it by itself in the background (ROUTE_SHADOW=0 turns that off).
 
 Order of decisions:
-  1. Eligibility: configured provider and stage rules, quota caps and protected reserves.
+  1. Eligibility: configured providers, required and excluded tags, stage rules, opt-in stages,
+     quota caps and protected reserves.
   2. Policy (policy.json): require/exclude entries, then prefer biases. Entries apply from their
      `effective` time until an active entry supersedes them.
   3. Score each eligible provider:
@@ -21,8 +22,9 @@ Order of decisions:
      pace: lambda_p * (max(0, u+b-eT)^2 - max(0, u-eT)^2): only the overspend this stage adds.
            u = used% + burn reserved by live runs, b = this stage's estimated burn,
            e = fraction of the provider's week elapsed, T = target end-of-week use.
-  4. Escalate when the top two are within the margin, quota data is stale, nothing is eligible,
-     or the task is out of scope.
+  4. With fresh quotas, keep an eligible previous provider while its projected use fits the pacing
+     target. Otherwise escalate when the top two are within the margin. Stale quota data, no
+     eligible provider and out-of-scope tasks always escalate.
 
 Env: ORCH_STATE (state dir), ROUTE_POLICY (policy path), ROUTE_NO_TASKS=1 (skip lookups).
 """
@@ -470,6 +472,15 @@ def route(task, stage, tags, desc, events, pol, at=None, lookup=None, prev=None,
     for provider, stages in eligibility.get("stage_exclusions", {}).items():
         if provider in cands and stage in stages:
             exclude(provider, f"{provider} never runs {stage}")
+    tagset = {t.casefold() for t in tags}
+    needed = {t.casefold() for t in eligibility.get("required_tags", [])}
+    barred = tagset & {t.casefold() for t in eligibility.get("excluded_tags", [])}
+    if (needed and not needed <= tagset) or barred:
+        why = (f"out of scope: tagged {', '.join(sorted(barred))}" if barred else
+               f"out of scope: needs tags {', '.join(sorted(needed))}" if tags else "no tags: scope unknown")
+        for provider in cands:
+            exclude(provider, why)
+        escalate_why.append(why)
     # tags decide when they classify the task; the design-word check is for untagged descriptions
     design_plan = grp in ("plan", "refine") and (bucket in ("prose", "design", "visual") or (
         bsrc != "tags" and bool(words(desc) & set(pol["buckets"]["design_plan_words"]))))
@@ -515,6 +526,11 @@ def route(task, stage, tags, desc, events, pol, at=None, lookup=None, prev=None,
             exclude(pr["provider"], f"policy {pr['id']}")
             applied.append(pr["id"])
 
+    # A provider that is opt-in for this stage runs it only when a policy entry requires it.
+    for provider, stages in eligibility.get("opt_in_stages", {}).items():
+        if provider in cands and stage in stages and req_provs != {provider}:
+            exclude(provider, f"{provider} is opt-in for {stage}")
+
     # 3. score
     for p in pol["models"]:
         c = cands[p]
@@ -546,10 +562,20 @@ def route(task, stage, tags, desc, events, pol, at=None, lookup=None, prev=None,
     pick = elig[0] if elig else None
     if not elig:
         escalate_why.append("no provider is eligible")
-    if len(elig) >= 2 and elig[0]["utility"] - elig[1]["utility"] < pol["escalation"]["margin"]:
+    # Continuity settles a close call: keep the task's provider while its projected use fits the
+    # pacing target. Uses the unrounded estimates.
+    stale = [qst[c["provider"]]["why"] for c in elig if qst[c["provider"]]["stale"]]
+    prior = cands.get(prev)
+    keep_prior = False
+    if prior and prior["eligible"] and not stale:
+        projected = qst[prev]["used"] + (resv[prev] + burn(prev, stage)) / 100
+        keep_prior = projected <= qst[prev]["elapsed"] * T
+    if keep_prior:
+        pick = prior
+        rules.append("continuity with room")
+    elif len(elig) >= 2 and elig[0]["utility"] - elig[1]["utility"] < pol["escalation"]["margin"]:
         escalate_why.append(f"{elig[0]['provider']} and {elig[1]['provider']} within margin "
                             f"({elig[0]['utility']:.3f} vs {elig[1]['utility']:.3f})")
-    stale = [qst[c["provider"]]["why"] for c in elig if qst[c["provider"]]["stale"]]
     if stale:
         escalate_why.append("stale quota: " + "; ".join(stale))
 

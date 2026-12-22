@@ -5,6 +5,10 @@
 | `orch.sh`, `briefing.sh`, `board.sh` | Open the Rex orchestrator window, brief the agent, or show the board. |
 | `config.py`, `tasks.py` | Read repository config and call its task backend. |
 | `survey.sh`, `dispatch.sh` | Find worker panes and dispatch to a selected worker. |
+| `launch.sh` | Start a provider in a worker pane that is at a shell. `dispatch.sh` runs it first. |
+| `restart_self.sh` | Restart a Claude coordinator on the installed version and resume its conversation, from a helper pane. |
+| `heavy_cargo.sh` | Run one heavy Cargo job at a time across a repository's worktrees. |
+| `claude_default.py` | Restore the default model in Claude Code's settings after `/model`. |
 | `tabs.sh`, `watch_filter.py`, `wait_event.sh`, `stop.py` | Track worker turns and surface typed stops. |
 | `state.py`, `ledger.sh` | Maintain local state and record routing events. |
 | `route.sh`, `route_replay.py` | Recommend a stage route or replay earlier choices. |

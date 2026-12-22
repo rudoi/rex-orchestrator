@@ -169,3 +169,21 @@ def test_seed_rearms_stopped_and_idle_tabs(tmp_path):
     assert "project" not in out
     out = " ".join(f.tick(now=1601))
     assert "project" in out and "worker-a" not in out
+
+
+def test_seed_skips_state_already_reported(tmp_path):
+    import watch_filter as wf
+    last = tmp_path / ".tabs_last"
+    last.mkdir()
+    (last / "worker-a").write_text("worker-a 7 🔨2/4✋ parser", encoding="utf-8")
+    (last / "worker-a.stopfrag").write_text('stop=question needs=user "Keep it?"', encoding="utf-8")
+    line = "CHANGE worker-a 7 🔨2/4✋ parser | stage=implementing state=idle stop=question needs=user"
+    wf.mark_reported(str(last), "IDLE 700s " + line)
+    f = wf.Filter()
+    f.seed_from(str(last))
+    assert f.tick(now=10**10) == []
+    # a new stop in the same tab is reported after a restart
+    (last / "worker-a.stopfrag").write_text('stop=blocked needs=orchestrator "Build failed"', encoding="utf-8")
+    f = wf.Filter()
+    f.seed_from(str(last))
+    assert len(f.tick(now=10**10)) == 1

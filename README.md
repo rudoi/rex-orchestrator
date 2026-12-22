@@ -45,8 +45,33 @@ cp "$KIT/rex-orchestrator.example.json" .rex-orchestrator.json
 | `routing_policy` | Path to your policy JSON. The [bundled policy](policy.json) is the default. |
 | `integration_ref` | Locally verified target ref for completed workflows and merge reports. Defaults to `refs/remotes/origin/main`. |
 | `quota_scratch_dir` | Working directory for optional quota probes. Defaults to the kit checkout. |
+| `quota_ledgers` | Ledger files of other orchestrators on the same provider accounts. The board and reports show the newest reading of each quota pool across them. |
+| `operator_names` | Names that mean `user` in a worker's `needs` field and in a `## Needs <name>` heading, such as `["sam"]`. |
+| `coordinator_args`, `worker_args` | Extra CLI arguments per driver, such as `{"claude":["--model","opus"]}`, for `orch.sh` and `launch.sh`. |
+| `trust_workers` | `true` lets `launch.sh` accept folder and repository hook trust prompts. By default it stops and leaves them to you. |
+| `dispatch_note` | Text added to the instructions of every dispatch. |
+| `claude_default_model` | Model to restore in Claude Code's user settings after a dispatch, because `/model` rewrites that default. |
+| `screen_process` | `{"match":"text","exclude":["text"]}`. While a process matches, the board shows that the screen is in use. |
+| `merge_source` | `github` lists merged pull requests in the daily report through the `gh` CLI. The default reads local Git history. |
+| `report_tag` | Limits completed tasks in the daily report to one tag. |
+
+The kit reads `ORCH_CONFIG` first, then `config.json` in the `ORCH_STATE` directory, then `.rex-orchestrator.json` in the main checkout. A `config.json` beside the state serves commands that run outside any checkout. Give it an absolute `repo` path.
 
 Relative paths are resolved against the config file's directory. Set `ORCH_REPO` to select a project from another directory, or `ORCH_STATE` to override its state path. Linked checkouts discover the same config by default.
+
+### Keep private rules beside a shared clone
+
+To run the kit from a clone and keep your own role, playbooks and routing policy out of it, make a private folder and link the scripts into it:
+
+```text
+~/.claude/orchestrator/
+  ROLE.md       your role file (orch.sh passes the one beside scripts)
+  playbooks/    your playbooks
+  policy.json   your routing policy (set routing_policy to it)
+  scripts       link to the clone's scripts directory
+```
+
+Update every machine with `git pull` in the clone.
 
 ## Windows
 
@@ -73,6 +98,8 @@ You can also skip the install and point `KIT` at the clone.
 
 Known limits on Windows:
 
+- `heavy_cargo.sh` needs `flock`, which Git for Windows does not include.
+- `launch.sh` and `restart_self.sh` have not been tested on Windows.
 - Codex installed through npm runs as `node.exe`, so Rex reports `node` for its pane. `tabs.sh` and `survey.sh` then cannot tell that the pane runs Codex: the ledger keeps the previous provider, and the Codex pane checks are skipped. A Codex install that runs as `codex.exe` is recognized. Claude Code (`claude.exe`) and Antigravity (`agy.exe`) are recognized.
 - `quota_snapshot.py` reads Antigravity through its CLI on Windows. Its Claude and Codex readers drive temporary Rex tabs and have not been tested on Windows.
 - `focuser.ps1` uses `SetForegroundWindow`. Windows can refuse it while another app holds the foreground, and the window then flashes in the taskbar instead.
@@ -88,7 +115,7 @@ Plain prompts work with any project. For staged dispatch, add a worker workflow 
 
 ## Board
 
-The right pane shows assignments, stages, providers, holds, screen reservations, and quota snapshots. **Needs you** includes operator requests recorded in state and current worker stops addressed to the user. View a one-shot board with `scripts/board.sh --once` from the project, or add a board beside the current Rex pane with `scripts/orch.sh board`. See [narrow and wide examples](docs/board.md) rendered from fake data.
+The right pane shows assignments, stages, providers, holds, screen reservations, and quota snapshots. **Needs you** includes operator requests recorded in state and current worker stops addressed to the user. View a one-shot board with `scripts/board.sh --once` from the project, or put a new board beside the current Rex pane with `scripts/orch.sh board`. It replaces the board in the same Rex window and leaves other windows alone. See [narrow and wide examples](docs/board.md) rendered from fake data.
 
 See the [routing playbook](playbooks/routing.md) and [ledger schema](docs/ledger.md) for model selection, usage snapshots, and quality tracking.
 

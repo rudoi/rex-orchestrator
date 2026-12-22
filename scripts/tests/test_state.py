@@ -156,3 +156,15 @@ def test_other_content_preserved_byte_for_byte(sd):
     run(sd, "done-add", "#9 abc")
     after = text(sd)
     assert after.replace("- #9 abc, ", "- ") == before
+
+
+def test_operator_heading_is_the_needs_section(tmp_path, monkeypatch):
+    import config
+    import state as S
+    (tmp_path / "config.json").write_text('{"operator_names":["sam"]}', encoding="utf-8")
+    monkeypatch.delenv("ORCH_CONFIG", raising=False)
+    monkeypatch.setenv("ORCH_STATE", str(tmp_path))
+    lines = ["## Needs Sam", "", "- one", "", "## Queue (next up)", "", "- two"]
+    assert S.bullet_add(lines, "needs", "three")
+    assert lines.index("- three") < lines.index("## Queue (next up)")
+    assert not any(line == "## Needs you" for line in lines)
