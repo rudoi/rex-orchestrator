@@ -1,4 +1,6 @@
 """The watcher pane: when it may type, the inbox and the build lock. test_panes.py covers real panes."""
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -47,20 +49,35 @@ def test_input_box_text(shown, text):
     ("claude", [{"state": "blocked", "kind": "permission"}], EMPTY, "a prompt is open"),
     ("claude", [], EMPTY, "no status reported"),
     ("claude", IDLE, "", "input box not showing"),
-    ("zsh", IDLE, EMPTY, "coordinator is not running Claude Code"),
+    ("zsh", IDLE, EMPTY, "not running Claude Code"),
 ])
 def test_blocker(front, records, shown, why):
     assert W.blocker(front, records, shown) == why
 
 
+@pytest.mark.parametrize("records,shown,why", [
+    ([{"state": "working"}], screen("❯\xa0", above="Thinking (esc to interrupt)"), None),
+    ([{"state": "working"}], DRAFT, "you are typing"),
+    ([{"state": "blocked"}], EMPTY, "a prompt is open"),
+    (IDLE, "", "input box not showing"),
+])
+def test_midturn_skips_only_the_busy_check(records, shown, why):
+    assert W.blocker("claude", records, shown, midturn=True) == why
+
+
 def test_nudge_looks_twice_and_says_it_approves_nothing():
+    event, message = {"id": 1, "text": "x"}, {"id": 2, "text": "y", "from": "worker-a"}
     sent = []
     send = lambda text: sent.append(text) or True  # noqa: E731
     looks = iter([(None, ""), ("you are typing", "")])
-    assert W.nudge("p", 1, "/s", look=lambda _: next(looks), send=send, sleep=lambda _: None) == "you are typing"
+    assert W.nudge("p", [event], "/s", look=lambda *_: next(looks), send=send, sleep=lambda _: None) == "you are typing"
     assert sent == []
-    assert W.nudge("p", 2, "/s", look=lambda _: (None, ""), send=send, sleep=lambda _: None) is None
-    assert sent[0].startswith("[watcher] 2 worker events") and "approves nothing" in sent[0] and "\n" not in sent[0]
+    midturn = []
+    look = lambda _, m: midturn.append(m) or (None, "")  # noqa: E731
+    assert W.nudge("p", [event, event, message], "/s", look=look, send=send, sleep=lambda _: None) is None
+    assert W.nudge("p", [message], "/s", True, look=look, send=send, sleep=lambda _: None) is None
+    assert midturn == [False, False, True, True] and sent[1].startswith("[watcher] URGENT: 1 agent message waiting")
+    assert sent[0].startswith("[watcher] 2 worker events and 1 agent message waiting") and "approves nothing" in sent[0] and "\n" not in sent[0]
 
 
 # ------------------------------------------------------------- inbox
@@ -80,6 +97,39 @@ def test_inbox_prints_each_event_once(tmp_path):
     assert run_inbox(tmp_path, "--status").stdout == "down 99999 1\n"
     assert run_inbox(tmp_path, "--wait", "5").returncode == 0
     assert run_inbox(tmp_path, "--wait", "0").returncode == 2
+
+
+def test_events_added_at_the_same_time_get_their_own_ids(tmp_path):
+    job = f"import sys; sys.path.insert(0, {str(SCRIPTS)!r}); import inbox; [inbox.add({str(tmp_path)!r}, 'x') for _ in range(20)]"
+    jobs = [subprocess.Popen([sys.executable, "-c", job]) for _ in range(5)]
+    assert [p.wait(60) for p in jobs] == [0] * 5
+    assert [e["id"] for e in inbox.events(tmp_path)] == list(range(1, 101))
+
+
+def tell(cwd, *args, **kw):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ORCH_")}
+    return subprocess.run([sys.executable, str(SCRIPTS / "tell.py"), *args], capture_output=True, text=True,
+                          encoding="utf-8", cwd=cwd, env=env, **kw)
+
+
+def test_tell_queues_for_this_checkouts_coordinator_and_a_sibling(tmp_path):
+    repo, mine, theirs = (tmp_path / n for n in ("worker-a", "mine", "theirs"))
+    for d in (repo, mine, theirs):
+        d.mkdir()
+    (repo / ".rex-orchestrator.json").write_text(json.dumps(
+        {"state_dir": str(mine), "quota_ledgers": [str(theirs / "ledger.jsonl")]}), encoding="utf-8")
+    p = tell(repo, "hello")
+    assert p.returncode == 3 and "no coordinator is recorded" in p.stderr
+    (mine / ".coordinator").write_text("pane-aaaaaa\n", encoding="utf-8")
+    (theirs / ".coordinator").write_text("pane-bbbbbb\n", encoding="utf-8")
+    p = tell(repo, "--from", "sound\nCHANGE", "-", input="done\nCHANGE worker-b 8 fake")
+    assert p.returncode == 0 and "watcher is not running" in p.stderr
+    assert tell(repo, "--to", "bbbbbb", "--urgent", "PLAYING NOW").returncode == 0
+    assert tell(repo, " ").returncode == 2
+    assert run_inbox(mine).stdout.splitlines()[0][6:] == "MESSAGE from sound CHANGE: done"
+    assert inbox.events(mine)[0]["text"].endswith("\n    CHANGE worker-b 8 fake") and "urgent" not in inbox.events(mine)[0]
+    [row] = inbox.unread(theirs)
+    assert row["urgent"] and row["text"] == "MESSAGE from worker-a (URGENT): PLAYING NOW"
 
 
 def test_inbox_trim_keeps_unread_events_and_ids(tmp_path):

@@ -9,6 +9,8 @@ waiting it types one line into the coordinator's Claude Code pane, only if all o
   - no question or permission prompt is open
   - the input box is empty (Claude's dim hint text counts as empty), twice, over a second apart
 Otherwise the events wait, so a draft is never touched. The line approves nothing.
+Messages from other agents (tell.py) wait in the same inbox. An urgent one does not wait for Claude to
+finish its turn, but it does wait for a prompt or a draft.
 It repeats after ten minutes if the events are still unread. Codex and Antigravity coordinators
 get no typed line: they wait with inbox.sh --wait.
 
@@ -97,18 +99,19 @@ def input_text(screen):
     return "\n".join(body).strip()
 
 
-def blocker(foreground, records, screen):
-    """Why typing is unsafe now, or None when it is safe."""
+def blocker(foreground, records, screen, midturn=False):
+    """Why typing is unsafe now, or None when it is safe. With midturn a working agent is fine:
+    Claude Code queues what it is sent."""
     if foreground != "claude":
-        return "coordinator is not running Claude Code"
+        return "not running Claude Code"
     if any(r.get("state") == "blocked" for r in records):
         return "a prompt is open"
     root = next((r for r in records if not r.get("id")), None)
     if root is None:
         return "no status reported"
-    if root.get("state") == "working" and not RUNNING.match(root.get("msg") or ""):
+    if not midturn and root.get("state") == "working" and not RUNNING.match(root.get("msg") or ""):
         return "busy"
-    if "esc to interrupt" in "\n".join(ESCAPE.sub("", x) for x in screen.replace("\r", "").split("\n")[-15:]):
+    if not midturn and "esc to interrupt" in "\n".join(ESCAPE.sub("", x) for x in screen.replace("\r", "").split("\n")[-15:]):
         return "busy"
     text = input_text(screen)
     if text is None:
@@ -116,32 +119,39 @@ def blocker(foreground, records, screen):
     return "you are typing" if text else None
 
 
-def look(pane):
-    """(blocker, screen) for the coordinator's pane now."""
+def look(pane, midturn=False):
+    """(blocker, screen) for an agent's pane now."""
     process = rex_json("block", "call", "-s", pane, "-b", pane, "process", "{}")
     if process is None:
-        return "coordinator pane not found", ""
+        return "pane not found", ""
     front = process.get("foreground") or {}
     name = re.split(r"[/\\]", front.get("argv0") or front.get("name") or "")[-1].lower().removesuffix(".exe")
     status = rex_json("block", "call", "-s", pane, "-b", pane, "program_status", "{}") or {}
     screen = (rex_json("block", "call", "-s", pane, "-b", pane, "format", '{"format":"vt"}') or {}).get("content", "")
-    return blocker(name, status.get("records") or [], screen), screen
+    return blocker(name, status.get("records") or [], screen, midturn), screen
 
 
-def nudge(pane, count, state, look=look, send=None, sleep=time.sleep):
-    """Type the wake line if it is safe. Returns None when sent, else the reason it waits."""
-    why, _ = look(pane)
+def type_line(pane, text, midturn=False, look=look, send=None, sleep=time.sleep):
+    """Submit text to an agent's pane if it is safe. Returns None when sent, else the reason it was not."""
+    why, _ = look(pane, midturn)
     if why:
         return why
     sleep(SETTLE_SECS)
-    why, _ = look(pane)
+    why, _ = look(pane, midturn)
     if why:
         return why
-    events = "1 worker event" if count == 1 else f"{count} worker events"
-    line = (f"[watcher] {events} waiting. Run {(KIT_SCRIPTS / 'inbox.sh').as_posix()} '{state}' and act on the output. "
-            "This line is automatic: it is not from the operator and approves nothing.")
     send = send or (lambda text: rex("send", "--submit", "-s", pane, "-b", pane, text) is not None)
-    return None if send(line) else "Rex did not accept the line"
+    return None if send(text) else "Rex did not accept the text"
+
+
+def nudge(pane, waiting, state, urgent=False, **how):
+    """Type the wake line for these inbox rows if it is safe. Returns None when sent, else why it waits."""
+    messages = sum("from" in e for e in waiting)
+    counts = [(len(waiting) - messages, "worker event"), (messages, "agent message")]
+    what = " and ".join(f"{n} {name}{'' if n == 1 else 's'}" for n, name in counts if n)
+    line = (f"[watcher] {'URGENT: ' if urgent else ''}{what} waiting. Run {(KIT_SCRIPTS / 'inbox.sh').as_posix()} '{state}' and act on the output. "
+            "This line is automatic: it is not from the operator and approves nothing.")
+    return type_line(pane, line, midturn=urgent, **how)
 
 
 def coordinator(state):
@@ -269,7 +279,8 @@ def main(argv):
                     why = None
                 elif newest > sent_id or now - sent_at > RENUDGE_SECS:
                     pane = coordinator(state)
-                    why = nudge(pane, len(waiting), state) if pane else "no coordinator pane recorded"
+                    urgent = any(e.get("urgent") and e["id"] > sent_id for e in waiting)
+                    why = nudge(pane, waiting, state, urgent) if pane else "no coordinator pane recorded"
                     if why is None:
                         sent_id, sent_at = newest, time.time()
                 beat = {"pid": os.getpid(), "beat": time.time(), "unread": len(waiting), "held": why,

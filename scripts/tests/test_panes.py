@@ -173,6 +173,32 @@ def test_a_stop_waits_for_the_draft_then_wakes_the_coordinator_once(env):
     assert "Approve the demo." in inbox.unread(env.state)[0]["text"]
 
 
+def test_messages_wait_for_the_draft(env):
+    def tell(*args):
+        return subprocess.run([BASH, str(SCRIPTS / "tell.sh"), "--from", "worker-a", *args], capture_output=True, text=True,
+                              encoding="utf-8", env=env.env, cwd=env.repo, timeout=60)
+    sent = env.tmp / "sent"
+    assert "not running Claude Code" in tell("--to", env.pane, "hello").stderr
+    rex("send", "--submit", "-b", env.pane, "claude")
+    assert env.until(lambda: "Try something" in env.screen())
+    env.type("half a dra")
+    # No coordinator is recorded yet, so this is a plain agent pane.
+    p = tell("--to", env.pane, "--wait", "3", "hello")
+    assert p.returncode == 3 and "you are typing" in p.stderr
+    env.orch("panes")
+    assert env.until(lambda: inbox.health(env.state))
+    p = tell("--to", env.pane, "--urgent", "stop the build")
+    assert p.returncode == 0, p.stderr
+    assert env.until(lambda: (inbox.health(env.state) or {}).get("held") == "you are typing"), inbox.health(env.state)
+    assert "half a dra" in env.screen() and not sent.exists()
+    env.type("\x15")
+    assert env.until(sent.exists)
+    assert sent.read_text(encoding="utf-8").startswith("[watcher] URGENT: 1 agent message waiting")
+    (env.state / ".coordinator").unlink()
+    assert tell("--to", env.pane, "hello").stdout == "sent\n"
+    assert env.until(lambda: "[from worker-a] hello" in sent.read_text(encoding="utf-8"))
+
+
 def test_survey_skips_a_deleted_worktree(env):
     env.git("worktree", "add", "-q", str(env.tmp / "a-gone"))
     env.git("worktree", "add", "-q", str(env.tmp / "b-kept"))

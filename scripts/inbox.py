@@ -1,20 +1,24 @@
 #!/usr/bin/env python3
-"""Worker events waiting for the coordinator.
+"""Worker events and agent messages waiting for the coordinator.
 
   inbox.py [state-dir]              print unread events and mark them read
   inbox.py [state-dir] --peek       print them without marking them read
   inbox.py [state-dir] --status     print "up" or "down" for the watcher, its age in seconds and the unread count
   inbox.py [state-dir] --wait 540   first wait up to that many seconds for one (exit 2: none came)
 
-watcher.py appends events to inbox.jsonl in the state directory. inbox.read holds the last id read.
+watcher.py (worker events) and tell.py (messages from other agents) append to inbox.jsonl in the state
+directory. inbox.read holds the last id read.
 """
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import sys
 import time
 
-INBOX, CURSOR, HEALTH = "inbox.jsonl", "inbox.read", ".watcher.json"
+from run_locked import try_lock
+
+INBOX, CURSOR, HEALTH, LOCK = "inbox.jsonl", "inbox.read", ".watcher.json", ".inbox.lock"
 STALE_SECS = 60
 
 
@@ -59,21 +63,35 @@ def unread(state):
     return [e for e in events(state) if e["id"] > seen]
 
 
-def add(state, text):
-    rows = events(state)
-    row = {"id": max([cursor(state), *(e["id"] for e in rows)]) + 1,
-           "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "text": text}
-    with open(Path(state) / INBOX, "a", encoding="utf-8", newline="") as f:
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+@contextmanager
+def locked(state, seconds=10):
+    """Only one program at a time changes the inbox: the watcher and any agent can add to it."""
+    with open(Path(state) / LOCK, "a+b") as f:
+        end = time.time() + seconds
+        while not try_lock(f):
+            if time.time() > end:
+                raise OSError(f"{INBOX} stayed locked for {seconds} s")
+            time.sleep(0.05)
+        yield
+
+
+def add(state, text, **extra):
+    with locked(state):
+        rows = events(state)
+        row = {"id": max([cursor(state), *(e["id"] for e in rows)]) + 1,
+               "ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "text": text, **extra}
+        with open(Path(state) / INBOX, "a", encoding="utf-8", newline="") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
     return row
 
 
 def trim(state, keep=500):
-    """Drop old read events. Only the watcher calls this, before it starts adding."""
-    rows, seen = events(state), cursor(state)
-    if len(rows) > 2 * keep:
-        kept = [e for i, e in enumerate(rows) if e["id"] > seen or i >= len(rows) - keep]
-        write(Path(state) / INBOX, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in kept))
+    """Drop old read events."""
+    with locked(state):
+        rows, seen = events(state), cursor(state)
+        if len(rows) > 2 * keep:
+            kept = [e for i, e in enumerate(rows) if e["id"] > seen or i >= len(rows) - keep]
+            write(Path(state) / INBOX, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in kept))
 
 
 def health(state):
