@@ -181,7 +181,7 @@ class Filter:
             for ln in open(assign, encoding="utf-8"):
                 parts = ln.split()
                 if len(parts) >= 3 and parts[0] == "wf":
-                    wts.add(os.path.basename(parts[1].rstrip("/")) or parts[1])
+                    wts.add(config.assignment(parts[1])[0])
         for name in sorted(os.listdir(last_dir)):
             path = os.path.join(last_dir, name)
             if "." in name or not os.path.isfile(path) or (wts is not None and name not in wts):
