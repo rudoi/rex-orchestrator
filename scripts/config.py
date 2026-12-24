@@ -167,6 +167,7 @@ def main():
     parser.add_argument("key", choices=(
         "repo", "path", "state_dir", "worker_session", "merge_rules", "routing_policy", "worktrees", "providers", "driver",
         "worker_args", "coordinator_args", "dispatch_note", "claude_default_model", "trust_workers",
+        "require_workflow",
     ))
     parser.add_argument("name", nargs="?", help="provider alias for driver, or CLI driver for worker_args and coordinator_args")
     args = parser.parse_args()
@@ -178,8 +179,8 @@ def main():
                 raise ValueError(f"unknown provider: {args.name}")
         elif args.key in ("worker_args", "coordinator_args"):
             value = settings.driver_args(args.key, args.name)
-        elif args.key == "trust_workers":
-            value = "1" if settings.data.get("trust_workers") is True else ""
+        elif args.key in ("trust_workers", "require_workflow"):
+            value = "1" if settings.data.get(args.key) is True else ""
         elif args.key in ("dispatch_note", "claude_default_model"):
             value = settings.data.get(args.key, "")
         else:

@@ -39,7 +39,11 @@ def test_claude_dry_run(env):
     assert p.returncode == 0, p.stderr
     o = p.stdout
     assert "rex send --submit -s session-abc -b pane-b1 /clear" in o
-    assert o.index("/clear") < o.index("/workflow 12") < o.index("Orchestrator dispatch")
+    # Claude Code takes a long message, or one with several lines, as text: the command stays short.
+    sent = [l for l in o.splitlines() if "/workflow 12" in l]
+    assert len(sent) == 1 and "briefs/12-worker-a.md" in sent[0] and "Work number 12" not in sent[0]
+    assert len(sent[0].split("pane-b1 ", 1)[1]) - len(str(d)) < 200
+    assert o.index("/clear") < o.index("Work number 12") < o.index(sent[0])
     assert "wf /tmp/wts/worker-a 12 window-w1 pane-b1 new thing" in o
     assert "ledger.sh dispatch 12 plan claude model=opus effort=high" in o and "TRIAL SONNET-IMPL" in o
     assert "state.py" in o and "assign-set worker-a" in o
@@ -52,6 +56,24 @@ def test_codex_dry_run_sends_enter_after_new(env):
     o = run(env, "worker-c", "13", "codex", "gpt-6.3-astra", "high", str(ctx), "--dry-run").stdout
     assert o.index("/new") < o.index("send-key") < o.index("workflow 13")
     assert "export" in o  # desc kept from the existing line
+
+
+def test_codex_gets_the_brief_in_the_message(env):
+    d, ctx = env
+    o = run(env, "worker-c", "13", "codex", "gpt-6.3-astra", "high", str(ctx), "--dry-run").stdout
+    assert "$workflow 13 Orchestrator dispatch. Work number 12." in o and "briefs/" not in o
+
+
+def test_require_workflow_refuses_plain(env):
+    d, ctx = env
+    args = ("worker-a", "12", "claude", "opus", "high", str(ctx), "--plain", "--dry-run")
+    p = run(env, *args)
+    assert p.returncode == 0 and "/workflow" not in p.stdout
+    conf = json.loads((d / "config.json").read_text(encoding="utf-8"))
+    (d / "config.json").write_text(json.dumps({**conf, "require_workflow": True}), encoding="utf-8")
+    p = run(env, *args)
+    assert p.returncode == 2 and "require_workflow" in p.stderr and "DRY" not in p.stdout
+    assert run(env, *args[:-2], "--dry-run").returncode == 0
 
 
 def test_uses_ids_file_for_unassigned_worktree(env):

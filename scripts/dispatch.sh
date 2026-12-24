@@ -5,14 +5,18 @@
 #                    [--plain] [--trial NAME] [--desc TEXT] [--dry-run]
 #   worktree   configured worktree basename
 #   provider   alias mapped to an installed CLI driver in the config
-#   context    file whose text is sent as the dispatch prompt after /workflow <id> ($workflow for codex/agy)
+#   context    file with the brief. Claude gets "/workflow <id>" and the path of a copy in <state>/briefs,
+#              because a long message would arrive as text and not start the command. Codex and agy get
+#              "$workflow <id>" and the text itself.
+#   --plain    send the brief without the workflow command ("require_workflow": true in the config forbids it)
 # Env: ORCH_STATE (state dir), S (Rex worker session; default: configured worker_session).
 # --dry-run prints every action and sends/writes nothing. Claim the task first (tasks.py claim).
 # A bare shell in the pane gets the provider launched first (launch.sh). Another provider or program
 # stops the dispatch: swap it first (providers.md).
+# Exit: 4 = sent and recorded, but Claude did not start /workflow: look at the pane.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 . "$HERE/portable.sh"
 STATE_DIR="$("$ORCH_PYTHON" "$HERE/config.py" state_dir)" || exit
@@ -21,7 +25,7 @@ export ORCH_REPO="$("$ORCH_PYTHON" "$HERE/config.py" repo)"
 
 [ $# -ge 6 ] || { usage >&2; exit 2; }
 WT=$1 ID=$2 PROV=$3 MODEL=$4 EFFORT=$5 CTX=$6; shift 6
-TRIAL="" DESC="" DRY=0 MODE=wf
+TRIAL="" DESC="" DRY=0 MODE=wf NOT_STARTED=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --trial) TRIAL=${2:?--trial needs a name}; shift 2 ;;
@@ -33,6 +37,10 @@ while [ $# -gt 0 ]; do
 done
 DRIVER=$("$ORCH_PYTHON" "$HERE/config.py" driver "$PROV") || exit 2
 [ "$DRIVER" != manual ] || { echo "dispatch.sh: manual providers have no Rex driver" >&2; exit 2; }
+if [ "$MODE" = task ]; then
+  required=$("$ORCH_PYTHON" "$HERE/config.py" require_workflow) || exit 2
+  [ -z "$required" ] || { echo "dispatch.sh: this project sets require_workflow, so every task starts with the workflow command. Drop --plain: the workflow decides which steps a small task skips." >&2; exit 2; }
+fi
 [[ "$ID" =~ ^[1-9][0-9]*$ ]] || { echo "dispatch.sh: task id must be a number" >&2; exit 2; }
 [[ "$WT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "dispatch.sh: invalid worktree name" >&2; exit 2; }
 [ -f "$CTX" ] || { echo "dispatch.sh: context file not found: $CTX" >&2; exit 2; }
@@ -139,8 +147,20 @@ case "$DRIVER" in
     ;;
 esac
 if [ "$MODE" = wf ]; then
-  case "$DRIVER" in claude) workflow=/workflow ;; *) workflow='$workflow' ;; esac
-  send "$workflow $ID $CTXTEXT"
+  if [ "$DRIVER" = claude ]; then
+    # Claude Code takes a message that is long or has several lines as pasted text, and a command
+    # in it never runs. Keep this to one short line and leave the brief in a file.
+    BRIEF="$STATE_DIR/briefs/$ID-$WT.md"
+    if [ "$DRY" = 1 ]; then printf 'DRY: write %s:\n%s\n' "$BRIEF" "$CTXTEXT"
+    else mkdir -p "$STATE_DIR/briefs" && printf '%s\n' "$CTXTEXT" > "$BRIEF" || exit; fi
+    SENT_AT=$(date +%s)
+    send "/workflow $ID Orchestrator dispatch. Read $BRIEF first: it is your brief."
+    if [ "$DRY" != 1 ] && ! "$ORCH_PYTHON" "$HERE/claude_command.py" workflow "$BRIEF" --since "$SENT_AT" --wait 20; then
+      NOT_STARTED=1
+    fi
+  else
+    send "\$workflow $ID $CTXTEXT"
+  fi
 else
   send "$CTXTEXT"
 fi
@@ -151,7 +171,8 @@ if [ "$DRY" != 1 ]; then
   sleep 4
   shown=$(rex capture -s "$S" -b "$BLK" --trim 2>/dev/null | tail -n 6 | grep -i -o -E 'gpt-[0-9.]+-?[a-z ]+[a-z]+ (low|medium|high|xhigh)|opus|sonnet|haiku|gemini [0-9] [a-z]+' | tail -1)
   want=$(printf '%s' "$MODEL" | tr '[:upper:]' '[:lower:]' | sed 's/^gpt-//')
-  if ! printf '%s' "$shown" | tr '[:upper:]' '[:lower:]' | grep -q -- "$want"; then
+  # Claude's footer often names no model, and /model above has set it: only a different name is news.
+  if { [ -n "$shown" ] || [ "$DRIVER" != claude ]; } && ! printf '%s' "$shown" | tr '[:upper:]' '[:lower:]' | grep -q -- "$want"; then
     echo "dispatch.sh: WARNING tab shows '$shown', not $MODEL. Set the model by hand (codex: /model, pick, s = session only) and fix the ledger line." >&2
   fi
 fi
@@ -172,4 +193,8 @@ REASON="dispatch.sh: $DESC"; [ -n "$TRIAL" ] && REASON="$REASON TRIAL $TRIAL"
 run "$HERE/ledger.sh" dispatch "$ID" "$([ "$MODE" = wf ] && echo plan || echo task)" "$PROV" "model=$MODEL" "effort=$EFFORT" "$REASON" || exit
 BLOCKTEXT="#$ID $DESC: $WT, $PROV $MODEL $EFFORT.${TRIAL:+ Trial $TRIAL.} Dispatched $(date +%F\ %H:%M)."
 run "$ORCH_PYTHON" "$HERE/state.py" --state "$STATE_DIR" assign-set "$WT" "$BLOCKTEXT" || exit
+if [ -n "$NOT_STARTED" ]; then
+  echo "dispatch.sh: ERROR no sign that Claude started /workflow $ID in $WT. The message was sent and the task is recorded. Capture the pane: the text may sit in the input box, or a menu took it." >&2
+  exit 4
+fi
 echo "dispatched #$ID to $WT ($PROV $MODEL $EFFORT)$([ "$DRY" = 1 ] && echo ' [dry run]')"

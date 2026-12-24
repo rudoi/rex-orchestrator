@@ -8,6 +8,10 @@
 
 Plain tasks use a normal provider prompt and end with `RESULT #<id>: done` or `RESULT #<id>: blocked`. Review the result and verify it before changing task state. A plain worker can also publish a STOP.json during a wait.
 
+`dispatch.sh` sends Claude one short `/workflow <id>` line with the path of the brief, and saves the brief in `briefs/` in the state directory. Claude Code takes a long message, or one with several lines, as pasted text, and a command in it never runs. Keep to one short line when you type a command yourself. The script then looks for the command in the worker's transcript. Exit code 4 means it found none: capture the pane and start the command by hand. A worker cannot start the command itself when the command sets `disable-model-invocation`.
+
+Set `"require_workflow": true` when every task has to go through the workflow, which then decides the steps a small task skips. `dispatch.sh` refuses `--plain`, and the Watch pane reports tasks without a workflow state. Never put a new task in a `tell.sh` message.
+
 Omit `--plain` only when the repository already provides the worker's `/workflow` or `$workflow` command. It must accept a numeric task ID and trailing context. For a stage handoff, tell the worker the exact stage, checkpoint SHA, plan path, stop boundary, and existing decisions. Have the worker verify those against the current branch before proceeding.
 
 ## Show files to the operator

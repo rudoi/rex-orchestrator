@@ -16,6 +16,8 @@ The watcher updates worker titles, records stage and provider transitions, and e
 
 Typed stops follow the [worker protocol](../docs/worker-stops.md). Pane text and task-backend turn state provide fallback signals. A live spinner, or Claude waiting on its own background agents, counts as busy even when the backend says idle.
 
+With `require_workflow` in the config, a line that starts with `ERROR <worktree> #<id>` names a task that has run for 15 minutes without a workflow state file. It appears once per task.
+
 Restarting the watcher re-arms tabs that stopped in the meantime. It does not repeat a stop it already reported.
 
 ## Title format

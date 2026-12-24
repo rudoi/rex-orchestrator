@@ -10,6 +10,9 @@
 #   and appended: stop=<kind> needs=<who>[ was=user] "<summary>", or stop=unknown(<why>) with
 #   scrape="<pane line>" as the fallback. A changed stop re-emits the line even if the title is the same.
 #   The record also goes to .tabs_last/<wt>.stop (JSON) for the board.
+#   With "require_workflow": true in the config, a task that shows no workflow state after 15 minutes
+#   prints one "ERROR <wt> #<id> ..." line, which the watch filter passes on. It catches tasks that
+#   were sent as a message.
 # TABS_ONCE=1 runs a single pass (tests).
 # Ledger: every stage transition, provider switch and model/effort change is appended to ledger.jsonl
 # beside the assignments file (one JSON object per line). ledger.sh annotates and reports.
@@ -22,6 +25,7 @@ LEDGER="$(dirname "$ASSIGN")/ledger.jsonl"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 . "$HERE/portable.sh"
 PROVIDERS=$("$ORCH_PYTHON" "$HERE/config.py" providers) || exit
+REQUIRE_WORKFLOW=$("$ORCH_PYTHON" "$HERE/config.py" require_workflow) || exit
 
 # Which agent runs in the pane: claude | codex | agy | none (a bare shell).
 provider_of() {
@@ -90,14 +94,36 @@ find_state() {
   done < "$LAST/.cands"
 }
 
+# Report a task that runs without the workflow, once. $LAST/<wt>.<id>.started dates the task's first
+# poll and says "ok" once its state was seen (finished plans move away) or "reported".
+check_workflow() {  # $1 worktree path, $2 task id
+  local wt=${1##*/} mark sf n
+  [[ "$2" =~ ^[1-9][0-9]*$ ]] || return 0
+  mark="$LAST/$wt.$2.started"
+  [ -e "$mark" ] || : > "$mark"
+  [ ! -s "$mark" ] || return 0
+  sf=$(find_state "$1" "$2")
+  if [ -n "$sf" ]; then
+    n=$(jq -r '.work_number // empty' "$sf" 2>/dev/null)
+    # Another number is fine if this task wrote the file. An older one is the previous task's.
+    if { [[ "$n" =~ ^[0-9]+$ ]] && [ "$((10#$n))" = "$2" ]; } || [ "$sf" -nt "$mark" ]; then
+      echo ok > "$mark"; return 0
+    fi
+  fi
+  [ -n "$(find "$mark" -mmin +15 2>/dev/null)" ] || return 0
+  echo reported > "$mark"
+  echo "ERROR $wt #$2 has run for 15 minutes without a workflow state file. Start it with dispatch.sh, unless its state is kept somewhere else."
+}
+
 while true; do
   # Query the task backend from an assigned worktree for repository-scoped status.
   wt0=$(tr -d '\r' < "$ASSIGN" | awk '$1=="wf"||$1=="task"{print $2; exit}')
   status=$("$ORCH_PYTHON" "$HERE/tasks.py" --repo "${wt0:-.}" status 2>/dev/null) || status='{"worktrees":[]}'
   while read -r mode dir id win blk desc; do
     case "$mode" in wf|task) ;; *) continue ;; esac
-    dir=${dir//\\//}
+    dir=${dir//\\//}; dir=${dir%/}
     wt=$(basename "$dir")
+    [ -z "$REQUIRE_WORKFLOW" ] || check_workflow "$dir" "$id"
     prog=""
     sf=""
     if [ "$mode" = wf ]; then
@@ -217,6 +243,11 @@ while true; do
     fi
     printf '%s' "$stopfrag" > "$LAST/$wt.stopfrag"
   done < <(tr -d '\r' < "$ASSIGN")   # tolerate CRLF from Windows editors
+  for mark in "$LAST"/*.started; do   # forget tasks that are no longer assigned
+    [ -e "$mark" ] || continue
+    mark_id=${mark%.started}; mark_id=${mark_id##*.}
+    tr -d '\r' < "$ASSIGN" | awk -v id="$mark_id" '($1=="wf"||$1=="task") && $3==id { found=1 } END { exit !found }' || rm -f "$mark"
+  done
   : > "$LAST/.pass"   # watcher.py checks this file's time to spot a stall
   [ -n "${TABS_ONCE:-}" ] && break
   if [ -n "${WATCHER_RUN:-}" ]; then   # started by watcher.py: stop once it is gone or replaced
