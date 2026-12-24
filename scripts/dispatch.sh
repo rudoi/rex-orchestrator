@@ -2,12 +2,15 @@
 # One-command task start: reset the worker's tab, start the workflow, send the context,
 # then record it (assign.txt line, ledger dispatch, STATE.md assignment block).
 # Usage: dispatch.sh <worktree> <task-id> <provider> <model> <effort> <context-file>
-#                    [--plain] [--trial NAME] [--desc TEXT] [--dry-run]
+#                    [--side NAME] [--plain] [--trial NAME] [--desc TEXT] [--dry-run]
 #   worktree   configured worktree basename
 #   provider   alias mapped to an installed CLI driver in the config
 #   context    file with the brief. Claude gets "/workflow <id>" and the path of a copy in <state>/briefs,
 #              because a long message would arrive as text and not start the command. Codex and agy get
 #              "$workflow <id>" and the text itself.
+#   --side     run the task in a tab of its own, called NAME, beside the worktree's own tab. Opens the tab when
+#              there is none. <worktree> can then also be the path of any folder. Two tabs in one worktree
+#              share its branch and files.
 #   --plain    send the brief without the workflow command ("require_workflow": true in the config forbids it)
 # Env: ORCH_STATE (state dir), S (Rex worker session; default: configured worker_session).
 # --dry-run prints every action and sends/writes nothing. Claim the task first (tasks.py claim).
@@ -16,7 +19,7 @@
 # Exit: 4 = sent and recorded, but Claude did not start /workflow: look at the pane.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 . "$HERE/portable.sh"
 STATE_DIR="$("$ORCH_PYTHON" "$HERE/config.py" state_dir)" || exit
@@ -25,11 +28,12 @@ export ORCH_REPO="$("$ORCH_PYTHON" "$HERE/config.py" repo)"
 
 [ $# -ge 6 ] || { usage >&2; exit 2; }
 WT=$1 ID=$2 PROV=$3 MODEL=$4 EFFORT=$5 CTX=$6; shift 6
-TRIAL="" DESC="" DRY=0 MODE=wf NOT_STARTED=""
+TRIAL="" DESC="" DRY=0 MODE=wf NOT_STARTED="" SIDE=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --trial) TRIAL=${2:?--trial needs a name}; shift 2 ;;
     --desc) DESC=${2:?--desc needs text}; shift 2 ;;
+    --side) SIDE=${2:?--side needs a name}; shift 2 ;;
     --plain) MODE=task; shift ;;
     --dry-run) DRY=1; shift ;;
     *) echo "dispatch.sh: unknown option $1" >&2; usage >&2; exit 2 ;;
@@ -42,6 +46,19 @@ if [ "$MODE" = task ]; then
   [ -z "$required" ] || { echo "dispatch.sh: this project sets require_workflow, so every task starts with the workflow command. Drop --plain: the workflow decides which steps a small task skips." >&2; exit 2; }
 fi
 [[ "$ID" =~ ^[1-9][0-9]*$ ]] || { echo "dispatch.sh: task id must be a number" >&2; exit 2; }
+SIDE_PATH=""
+if [ -n "$SIDE" ]; then
+  [[ "$SIDE" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || { echo "dispatch.sh: --side takes letters, digits, - and _" >&2; exit 2; }
+  paths=$("$ORCH_PYTHON" "$HERE/config.py" worktrees) || exit
+  while IFS= read -r candidate; do
+    [ "${candidate##*/}" != "$SIDE" ] || { echo "dispatch.sh: --side $SIDE is the name of a worktree" >&2; exit 2; }
+    [ "${candidate##*/}" != "$WT" ] || SIDE_PATH=$candidate
+  done <<<"$paths"
+  if [ -z "$SIDE_PATH" ] && [[ "$WT" == *[/\\]* ]] && [ -d "$WT" ]; then SIDE_PATH=$(native_path "$(cd "$WT" && pwd)"); fi
+  [ -n "$SIDE_PATH" ] || { echo "dispatch.sh: $WT is neither a configured worktree nor a folder path" >&2; exit 2; }
+  [[ "$SIDE_PATH" != *[[:space:]]* ]] || { echo "dispatch.sh: the folder path must contain no whitespace" >&2; exit 2; }
+  WT=$SIDE   # the tab's name stands in for the worktree's from here on
+fi
 [[ "$WT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "dispatch.sh: invalid worktree name" >&2; exit 2; }
 [ -f "$CTX" ] || { echo "dispatch.sh: context file not found: $CTX" >&2; exit 2; }
 ASSIGN="$STATE_DIR/assign.txt"
@@ -55,9 +72,19 @@ S="${S:-$("$ORCH_PYTHON" "$HERE/config.py" worker_session)}"
 [ -n "$S" ] || { echo "dispatch.sh: set worker_session or S" >&2; exit 1; }
 
 # Window and block: current assign.txt line first, else <wt>_ids.txt
-LINE=$(awk -v w="$WT" '{ sub(/\r$/, "") } ($1=="wf"||$1=="task") { x=$2; gsub(/\\/,"/",x); n=split(x,p,"/"); if (p[n]==w) { print; exit } }' "$ASSIGN" 2>/dev/null)
+# The name of an assignment is its folder's, or the one in "name=path".
+NAME_OF='function name_of(x,  p) { gsub(/\\/,"/",x); sub(/\/$/,"",x)
+  if (match(x, /^[A-Za-z0-9][A-Za-z0-9_-]*=/)) return substr(x, 1, RLENGTH-1)
+  return p[split(x,p,"/")] }'
+LINE=$(awk -v w="$WT" "$NAME_OF"' { sub(/\r$/, "") } ($1=="wf"||$1=="task") && name_of($2)==w { print; exit }' "$ASSIGN" 2>/dev/null)
 WTPATH=""; WIN=""; BLK=""
 if [ -n "$LINE" ]; then read -r _ WTPATH _ WIN BLK OLDDESC <<<"$LINE"; WTPATH=${WTPATH//\\//}; fi
+if [ -n "$SIDE" ]; then
+  if [ -n "$WTPATH" ] && [ "${WTPATH#"$SIDE="}" != "$SIDE_PATH" ]; then
+    echo "dispatch.sh: the tab $SIDE belongs to ${WTPATH#"$SIDE="}. Close it and remove its assign.txt line, or use another name." >&2; exit 2
+  fi
+  WTPATH=$SIDE_PATH
+fi
 if [ -f "$STATE_DIR/${WT}_ids.txt" ]; then
   W2=$(awk 'NR==1 { sub(/\r$/, ""); print $1 }' "$STATE_DIR/${WT}_ids.txt"); B2=$(awk 'NR==1 { sub(/\r$/, ""); print $2 }' "$STATE_DIR/${WT}_ids.txt")
   WIN=${WIN:-$W2}; BLK=${BLK:-$B2}
@@ -67,6 +94,22 @@ if [ -z "$WTPATH" ]; then
   while IFS= read -r candidate; do
     if [ "${candidate##*/}" = "$WT" ]; then WTPATH=$candidate; break; fi
   done <<<"$paths"
+fi
+if [ -n "$SIDE" ]; then
+  [ -z "$BLK" ] || rex block call -s "$S" -b "$BLK" process '{}' >/dev/null 2>&1 || { WIN="" BLK=""; }   # it was closed
+  if [ -z "$WIN" ] || [ -z "$BLK" ]; then
+    if [ "$DRY" = 1 ]; then
+      echo "DRY: rex window new $SIDE -s $S -c $WTPATH"; WIN=new-window BLK=new-pane
+    else
+      tab=$(rex window new "$SIDE" -s "$S" -c "$WTPATH" --focus=false --json) || { echo "dispatch.sh: could not open a tab for $SIDE" >&2; exit 1; }
+      WIN=$(jq -r '.window_id // empty' <<<"$tab"); BLK=$(jq -r '.block_ids[0] // empty' <<<"$tab")
+      # A later run finds the tab here if this one stops early, for example at a trust prompt.
+      [ -z "$BLK" ] || echo "$WIN $BLK" > "$STATE_DIR/${SIDE}_ids.txt"
+      for _ in 1 2 3 4 5 6 7 8 9 10; do   # wait for its shell
+        sleep 1; [ -z "$(rex capture -s "$S" -b "$BLK" --trim 2>/dev/null | tr -d '[:space:]')" ] || break
+      done
+    fi
+  fi
 fi
 [ -n "$WTPATH" ] && [ -n "$WIN" ] && [ -n "$BLK" ] || { echo "dispatch.sh: cannot resolve path/window/block for $WT (assign.txt, ${WT}_ids.txt)" >&2; exit 1; }
 if [ -z "$DESC" ]; then
@@ -178,20 +221,20 @@ if [ "$DRY" != 1 ]; then
 fi
 
 # Record: assign.txt, ledger, STATE.md
-NEWLINE="$MODE $WTPATH $ID $WIN $BLK $DESC"
+NEWLINE="$MODE ${SIDE:+$SIDE=}$WTPATH $ID $WIN $BLK $DESC"
 if [ "$DRY" = 1 ]; then
   echo "DRY: assign.txt: replace/add -> $NEWLINE"
 else
   mkdir -p "$STATE_DIR" || exit
   touch "$ASSIGN" || exit
   tmp=$(mktemp "$STATE_DIR/.assign.XXXXXX") || exit
-  awk -v w="$WT" -v nl="$NEWLINE" '
-    ($1=="wf"||$1=="task") { x=$2; gsub(/\\/,"/",x); n=split(x,p,"/"); if (p[n]==w) { if (!done) print nl; done=1; next } }
+  awk -v w="$WT" -v nl="$NEWLINE" "$NAME_OF"'
+    ($1=="wf"||$1=="task") && name_of($2)==w { if (!done) print nl; done=1; next }
     { print } END { if (!done) print nl }' "$ASSIGN" > "$tmp" && mv "$tmp" "$ASSIGN" || exit
 fi
 REASON="dispatch.sh: $DESC"; [ -n "$TRIAL" ] && REASON="$REASON TRIAL $TRIAL"
 run "$HERE/ledger.sh" dispatch "$ID" "$([ "$MODE" = wf ] && echo plan || echo task)" "$PROV" "model=$MODEL" "effort=$EFFORT" "$REASON" || exit
-BLOCKTEXT="#$ID $DESC: $WT, $PROV $MODEL $EFFORT.${TRIAL:+ Trial $TRIAL.} Dispatched $(date +%F\ %H:%M)."
+BLOCKTEXT="#$ID $DESC: $WT, $PROV $MODEL $EFFORT.${TRIAL:+ Trial $TRIAL.} Dispatched $(date +%F\ %H:%M).${SIDE:+ Side tab, works in $WTPATH.}"
 run "$ORCH_PYTHON" "$HERE/state.py" --state "$STATE_DIR" assign-set "$WT" "$BLOCKTEXT" || exit
 if [ -n "$NOT_STARTED" ]; then
   echo "dispatch.sh: ERROR no sign that Claude started /workflow $ID in $WT. The message was sent and the task is recorded. Capture the pane: the text may sit in the input box, or a menu took it." >&2

@@ -123,3 +123,39 @@ def test_resume_command_uses_the_exact_session(env):
     assert p.returncode == 0, p.stderr
     out = p.stdout.replace("'", "")
     assert "--agent lead" in out and "--resume abc" in out and "You are the orchestrator" not in out
+
+
+def test_side_tab_dry_run(env):
+    d, ctx = env
+    args = ("12", "claude", "opus", "high", str(ctx), "--desc", "new thing", "--dry-run", "--side")
+    here = (d / "worker-b").resolve().as_posix()
+    p = run(env, "worker-b", *args, "sound")
+    assert p.returncode == 0, p.stderr
+    assert f"rex window new sound -s session-abc -c {here}" in p.stdout and f"wf sound={here} 12 " in p.stdout
+    assert "briefs/12-sound.md" in p.stdout and "assign-set sound" in p.stdout
+    folder = d / "elsewhere"
+    folder.mkdir()
+    assert f"wf music={native(folder)} 12 " in run(env, folder.as_posix(), *args, "music").stdout
+    for wt, name, why in (("worker-b", "worker-b", "name of a worktree"), ("nowhere", "sound", "neither"), ("worker-b", "a b", "--side takes")):
+        p = run(env, wt, *args, name)
+        assert p.returncode == 2 and why in p.stderr and "DRY" not in p.stdout
+
+
+def native(path):
+    return subprocess.run([BASH, "-c", f'. "{portable_sh()}"; native_path "$(cd "$1" && pwd)"', "_", path.as_posix()],
+                          capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+
+def portable_sh():
+    return os.path.join(SCRIPTS, "portable.sh").replace("\\", "/")
+
+
+def test_side_line_is_not_the_worktrees_own(env):
+    d, ctx = env
+    here = (d / "worker-b").resolve().as_posix()
+    with open(d / "assign.txt", "a", encoding="utf-8") as f:
+        f.write(f"wf sound={here} 15 window-w3 pane-b3 sounds\n")
+    p = run(env, "worker-b", "14", "claude", "opus", "high", str(ctx), "--dry-run")
+    assert p.returncode == 0 and "-b pane-bs /clear" in p.stdout, p.stderr
+    p = run(env, "worker-b", "14", "claude", "opus", "high", str(ctx), "--dry-run", "--side", "worker-a")
+    assert p.returncode == 2 and "belongs to /tmp/wts/worker-a" in p.stderr

@@ -3,6 +3,8 @@
 # Usage: tabs.sh <rex-session-id> <assignments-file>
 # Assignments file, one line per busy worktree (re-read every cycle, so edit it live):
 #   <mode> <worktree-path> <task-id> <window-id> <block-id> <short desc...>
+#   A second tab in a worktree, or one without a worktree, has a name of its own: <name>=<path> in place
+#   of the path (dispatch.sh --side writes it). The name replaces the folder name everywhere.
 #   mode: wf   = running the repo's /workflow (title follows WORKFLOW_STATE.json)
 #         task = a plain dispatched task
 # Output: "CHANGE <title> | stage=<s> state=<k>[ stop=...]" -- watch it with the Monitor tool.
@@ -13,6 +15,8 @@
 #   With "require_workflow": true in the config, a task that shows no workflow state after 15 minutes
 #   prints one "ERROR <wt> #<id> ..." line, which the watch filter passes on. It catches tasks that
 #   were sent as a message.
+#   A tab without a line whose agent has worked for 5 minutes prints one "ERROR tab ..." line. Put 💤 (free)
+#   or 💬 (conversation) in the name of a tab that should have none.
 # TABS_ONCE=1 runs a single pass (tests).
 # Ledger: every stage transition, provider switch and model/effort change is appended to ledger.jsonl
 # beside the assignments file (one JSON object per line). ledger.sh annotates and reports.
@@ -79,7 +83,8 @@ glyph() {
 }
 
 # Find this task's WORKFLOW_STATE.json: work_number == task id, else branch == the
-# worktree's current branch (agents sometimes pick their own work number).
+# worktree's current branch (agents sometimes pick their own work number). A side tab matches by
+# number only: the branch belongs to the worktree's own task.
 find_state() {
   local dir=$1 id=$2 br f n
   br=$(git -C "$dir" --no-optional-locks branch --show-current 2>/dev/null)
@@ -89,6 +94,7 @@ find_state() {
     n=$(jq -r '.work_number // empty' "$f" 2>/dev/null)
     [[ "$n" =~ ^[0-9]+$ ]] && [ "$((10#$n))" = "$id" ] && { echo "$f"; return; }
   done < "$LAST/.cands"
+  [ -z "$side" ] || return
   while read -r f; do
     [ -n "$br" ] && [ "$(jq -r '.branch // empty' "$f" 2>/dev/null)" = "$br" ] && { echo "$f"; return; }
   done < "$LAST/.cands"
@@ -97,7 +103,7 @@ find_state() {
 # Report a task that runs without the workflow, once. $LAST/<wt>.<id>.started dates the task's first
 # poll and says "ok" once its state was seen (finished plans move away) or "reported".
 check_workflow() {  # $1 worktree path, $2 task id
-  local wt=${1##*/} mark sf n
+  local mark sf n
   [[ "$2" =~ ^[1-9][0-9]*$ ]] || return 0
   mark="$LAST/$wt.$2.started"
   [ -e "$mark" ] || : > "$mark"
@@ -115,14 +121,48 @@ check_workflow() {  # $1 worktree path, $2 task id
   echo "ERROR $wt #$2 has run for 15 minutes without a workflow state file. Start it with dispatch.sh, unless its state is kept somewhere else."
 }
 
+# Report an agent that works in a tab without an assignment, once per tab. Other panes in an assigned
+# tab (a reviewer) are fine. $LAST/<block>.unassigned dates the first time it was seen working.
+check_unassigned() {
+  local assigned tabs win blk label mark
+  tabs=$(rex window list -s "$S" --json 2>/dev/null |
+    jq -r '.windows[]? | . as $w | .layers[]?.blocks[]? | "\($w.window_id)\t\(.block_id)\t\($w.label // "" | gsub("[\t\n]"; " "))"') || return 0
+  [ -n "$tabs" ] || return 0
+  assigned=$(tr -d '\r' < "$ASSIGN" | awk '$1=="wf"||$1=="task"{print $4}')
+  : > "$LAST/.agent_tabs"
+  while IFS=$'\t' read -r win blk label; do
+    grep -qxF -- "$win" <<<"$assigned" && continue
+    mark="${blk//[^A-Za-z0-9-]/_}.unassigned"
+    echo "$mark" >> "$LAST/.agent_tabs"
+    mark="$LAST/$mark"
+    [ ! -s "$mark" ] || continue
+    case "$label" in *💤*|*💬*) rm -f "$mark"; continue ;; esac
+    [ "$(provider_of "$blk")" != none ] || continue
+    rex capture -s "$S" -b "$blk" --trim 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 8 |
+      grep -qE 'esc to (interrupt|cancel)' || continue
+    [ -e "$mark" ] || : > "$mark"
+    [ -n "$(find "$mark" -mmin +5 2>/dev/null)" ] || continue
+    echo reported > "$mark"
+    echo "ERROR tab \"$label\" ($win) runs an agent but has no assign.txt line, so its title shows no task or stage. Start tasks with dispatch.sh (--side NAME for a second tab in a worktree), or put 💬 in the tab's name if it is a conversation."
+  done <<<"$tabs"
+  for mark in "$LAST"/*.unassigned; do   # forget tabs that closed or got a task
+    [ ! -e "$mark" ] || grep -qxF -- "${mark##*/}" "$LAST/.agent_tabs" || rm -f "$mark"
+  done
+}
+
+pass=0
 while true; do
   # Query the task backend from an assigned worktree for repository-scoped status.
-  wt0=$(tr -d '\r' < "$ASSIGN" | awk '$1=="wf"||$1=="task"{print $2; exit}')
+  # A side tab's folder may lie outside the repository, so prefer a line without a name.
+  paths=$(tr -d '\r' < "$ASSIGN" | awk '$1=="wf"||$1=="task"{ x=$2; gsub(/\\/,"/",x); sub(/\/$/,"",x)
+    named=sub(/^[A-Za-z0-9][A-Za-z0-9_-]*=/,"",x); print (named ? "side" : "own"), x }')
+  wt0=$(sort -s -k1,1 <<<"$paths" | awk '{print $2; exit}')
   status=$("$ORCH_PYTHON" "$HERE/tasks.py" --repo "${wt0:-.}" status 2>/dev/null) || status='{"worktrees":[]}'
   while read -r mode dir id win blk desc; do
     case "$mode" in wf|task) ;; *) continue ;; esac
-    dir=${dir//\\//}; dir=${dir%/}
-    wt=$(basename "$dir")
+    dir=${dir//\\//}; dir=${dir%/}; side=""
+    if [[ "$dir" =~ ^([A-Za-z0-9][A-Za-z0-9_-]*)=(.+)$ ]]; then side=${BASH_REMATCH[1]}; dir=${BASH_REMATCH[2]}; fi
+    wt=${side:-${dir##*/}}
     [ -z "$REQUIRE_WORKFLOW" ] || check_workflow "$dir" "$id"
     prog=""
     sf=""
@@ -141,6 +181,9 @@ while true; do
     fi
     # The task backend supplies the effective turn state.
     turn_state=$(jq -r --arg w "$wt" '[.worktrees[]? | select(.name==$w)] | first | .state // empty' <<<"$status")
+    # The backend knows one state per worktree. Tabs that share a worktree, or have none, are read
+    # from their own pane below.
+    if [ -n "$side" ] || [ "$(awk -v d="$dir" '$2==d{n++} END{print n+0}' <<<"$paths")" -gt 1 ]; then turn_state=offline; fi
     prov=$(provider_of "$blk")
     # agy fires no task-backend hooks, so its pane footer is the better signal. An unrecognized
     # footer keeps the backend's state when it has one.
@@ -248,6 +291,7 @@ while true; do
     mark_id=${mark%.started}; mark_id=${mark_id##*.}
     tr -d '\r' < "$ASSIGN" | awk -v id="$mark_id" '($1=="wf"||$1=="task") && $3==id { found=1 } END { exit !found }' || rm -f "$mark"
   done
+  [ $((pass++ % 6)) != 0 ] || check_unassigned   # about once a minute
   : > "$LAST/.pass"   # watcher.py checks this file's time to spot a stall
   [ -n "${TABS_ONCE:-}" ] && break
   if [ -n "${WATCHER_RUN:-}" ]; then   # started by watcher.py: stop once it is gone or replaced

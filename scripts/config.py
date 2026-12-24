@@ -15,6 +15,13 @@ DEFAULT_PROVIDERS = {driver: driver for driver in DRIVERS}
 STATE_CONFIG = "config.json"
 
 
+def assignment(field):
+    """(name, path) of a tab from the second field of its assign.txt line: "path", or "name=path"."""
+    field = field.replace("\\", "/").rstrip("/")
+    m = re.match(r"([A-Za-z0-9][A-Za-z0-9_-]*)=(.+)", field)
+    return m.groups() if m else (field.rsplit("/", 1)[-1], field)
+
+
 def git_path(repo, *args):
     result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
                             text=True, encoding="utf-8", check=False)

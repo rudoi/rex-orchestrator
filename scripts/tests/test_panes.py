@@ -13,6 +13,7 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
+import board  # noqa: E402
 import inbox  # noqa: E402
 import portable  # noqa: E402
 
@@ -218,3 +219,47 @@ def test_launch_starts_the_provider_and_leaves_trust_prompts(env, first, code):
                        capture_output=True, text=True, encoding="utf-8", env=env.env, timeout=60)
     assert p.returncode == code, p.stderr + env.screen()
     assert not (env.tmp / "sent").exists()
+
+
+def test_side_tabs_show_their_own_stage_and_state(env):
+    """Two tabs in one worktree: the backend knows one state for both, so each is read from its pane."""
+    def tab(label, screen=None):
+        w = json.loads(rex("window", "new", label, "-s", env.session, "-c", str(env.repo), "--shell", "none", "--json",
+                           "--env", f"SENT={env.tmp / 'sent'}", "--env", f"FIRST_SCREEN={screen or ''}", "--", str(env.bin / "claude"), ))
+        assert env.until(lambda: env.screen(w["block_ids"][0]).strip())
+        return w["window_id"], w["block_ids"][0]
+
+    def poll():
+        p = subprocess.run([BASH, str(SCRIPTS / "tabs.sh"), env.session, str(env.state / "assign.txt")], capture_output=True, text=True,
+                           encoding="utf-8", env={**env.env, "TABS_ONCE": "1"}, timeout=60)
+        assert p.returncode == 0, p.stderr
+        return p.stdout.splitlines()
+
+    branch = env.git("branch", "--show-current")
+    for folder, number, stage in (("7-Main", 7, "testing"), ("8-Side", 8, "staging")):
+        (env.repo / "plans" / folder).mkdir(parents=True)
+        (env.repo / "plans" / folder / "WORKFLOW_STATE.json").write_text(
+            json.dumps({"work_number": number, "stage": stage, "branch": branch}), encoding="utf-8")
+    working = "✽ Working (3s)\r\n❯ \r\n  esc to interrupt"
+    own, side, new = tab("own", working), tab("side"), tab("new", working)
+    chat, loose = tab("talk 💬", working), tab("loose", working)
+    (env.state / "assign.txt").write_text(
+        f"wf {env.repo} 7 {own[0]} {own[1]} main work\nwf sound={env.repo} 8 {side[0]} {side[1]} side work\n"
+        f"wf music={env.repo} 9 {new[0]} {new[1]} new work\n", encoding="utf-8")
+    lines = poll()
+    assert [l.split(" | ")[0] for l in lines] == [
+        "CHANGE repo 7 🧪 main work", "CHANGE sound 8 📦✋ side work", "CHANGE music 9 ❔ new work"], lines
+    assert {"repo 7 🧪 main work", "sound 8 📦✋ side work"} <= {w["label"] for w in env.windows()}
+    assert [(a["wt"], a["id"], a["stage"]) for a in board.assignments(str(env.state))] == [
+        ("repo", "7", "testing"), ("sound", "8", "staging"), ("music", "9", "none")]
+
+    marks = list((env.state / ".tabs_last").glob("*.unassigned"))
+    assert [m.stem for m in marks] == [loose[1].replace(":", "_")]
+    old = time.time() - 360
+    os.utime(marks[0], (old, old))
+    lines = poll()
+    assert len(lines) == 1 and lines[0].startswith('ERROR tab "loose"'), lines
+    assert poll() == []
+    rex("window", "close", loose[0])
+    poll()
+    assert not marks[0].exists()

@@ -172,7 +172,7 @@ def assignments(state):
         f = line.split()
         if len(f) < 5 or f[0] not in ("wf", "task"):
             continue
-        wt, tid, desc = os.path.basename(f[1]), f[2], " ".join(f[5:])
+        wt, tid, desc = config.assignment(f[1])[0], f[2], " ".join(f[5:])
         title = read(os.path.join(state, ".tabs_last", wt), f"{wt} {tid} … {desc}")
         led = read(os.path.join(state, ".tabs_last", wt + ".ledger")).split()
         stage = led[1] if len(led) > 1 else "?"

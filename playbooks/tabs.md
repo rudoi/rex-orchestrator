@@ -2,6 +2,17 @@
 
 Use a dedicated Rex session for workers and one pane per worktree. The watcher reads `assign.txt` from the project state directory. Each line holds a mode (`wf` or `task`), worktree path, task ID, window ID, pane ID, and a short title. Worktree paths in this format must have unique basenames and contain no whitespace.
 
+## Side tabs
+
+A second tab in a worktree, or a tab whose folder is not a worktree, needs a name of its own. Start its task with `scripts/dispatch.sh <worktree or folder> <id> <provider> <model> <effort> <context-file> --side <name>`. That opens the tab, starts the workflow and writes the line with `<name>=<path>` in place of the path. By hand, write the same line.
+
+- The name takes the worktree's place in the tab title, on the board and in `STATE.md`. It cannot be the name of a worktree.
+- A side tab finds its workflow state by task number only. Its busy or idle state comes from its own pane, because the task backend knows one state per worktree.
+- Two tabs in one worktree share its branch and files. Use a side tab when only one of them edits, or when they touch different files and one of them commits.
+- When the task is done, remove the line and close the tab.
+
+An agent that has worked for five minutes in a tab without a line is reported once: `ERROR tab "<name>" ...`. Put 💤 (free) or 💬 (conversation) in the name of a tab that should have no task. Extra panes in an assigned tab, such as a reviewer, are not reported.
+
 Run `scripts/orch.sh panes` in the coordinator's Rex pane. It opens the Board and Watch panes that are missing, and does nothing when both run. `orch.sh up` and the briefing do this for you.
 
 The Watch pane polls the workers and puts each event in an inbox file. It keeps running when the coordinator restarts, clears its context or reaches a tool's time limit, so do not start a monitor for `tabs.sh`. When events are waiting and the coordinator runs Claude Code, it types one line that starts with `[watcher]`. Then run `scripts/inbox.sh` to print the events and mark them read.
