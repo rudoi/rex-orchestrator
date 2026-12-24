@@ -98,6 +98,14 @@ class Config:
         return [str(Path(a).expanduser()) if a.startswith("~/") else a for a in args]
 
     @property
+    def copy_guard_gb(self):
+        """The most a worker's copy command may take, in GB ("" = no guard)."""
+        value = self.data.get("copy_guard_gb", "")
+        if value != "" and (isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0):
+            raise ValueError("copy_guard_gb must be a number above 0")
+        return value
+
+    @property
     def integration_ref(self):
         return self.data.get("integration_ref", "refs/remotes/origin/main")
 
@@ -174,7 +182,7 @@ def main():
     parser.add_argument("key", choices=(
         "repo", "path", "state_dir", "worker_session", "merge_rules", "routing_policy", "worktrees", "providers", "driver",
         "worker_args", "coordinator_args", "dispatch_note", "claude_default_model", "trust_workers",
-        "require_workflow",
+        "require_workflow", "copy_guard_gb", "block_login_reads",
     ))
     parser.add_argument("name", nargs="?", help="provider alias for driver, or CLI driver for worker_args and coordinator_args")
     args = parser.parse_args()
@@ -186,7 +194,7 @@ def main():
                 raise ValueError(f"unknown provider: {args.name}")
         elif args.key in ("worker_args", "coordinator_args"):
             value = settings.driver_args(args.key, args.name)
-        elif args.key in ("trust_workers", "require_workflow"):
+        elif args.key in ("trust_workers", "require_workflow", "block_login_reads"):
             value = "1" if settings.data.get(args.key) is True else ""
         elif args.key in ("dispatch_note", "claude_default_model"):
             value = settings.data.get(args.key, "")
