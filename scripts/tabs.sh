@@ -17,6 +17,9 @@
 #   were sent as a message.
 #   A tab without a line whose agent has worked for 5 minutes prints one "ERROR tab ..." line. Put 💤 (free)
 #   or 💬 (conversation) in the name of a tab that should have none.
+#   When a line goes away, the tab's title becomes "<name> 💤", unless somebody renamed the tab meanwhile.
+#   A finished task that keeps its line for 10 minutes prints one "REMINDER <wt> #<id> ..." line. Finished
+#   means stage complete, a workflow state file that was there and is gone (archived), or RESULT: done.
 # TABS_ONCE=1 runs a single pass (tests).
 # Ledger: every stage transition, provider switch and model/effort change is appended to ledger.jsonl
 # beside the assignments file (one JSON object per line). ledger.sh annotates and reports.
@@ -150,6 +153,40 @@ check_unassigned() {
   done
 }
 
+# Reset the title of each tab whose line went away. $LAST/<wt>.tab holds the window of a tab that this poller
+# titled, and $LAST/<wt> its title. This runs after the titles are set, so a line removed during the pass counts.
+reset_freed() {
+  local mark name win label rows tabs
+  for mark in "$LAST"/*.tab; do
+    [ -e "$mark" ] && [ -f "$ASSIGN" ] || continue
+    name=${mark##*/}; name=${name%.tab}; win=$(cat "$mark")
+    # Names and windows that have a line now. Another name may have taken over the tab.
+    rows=$(tr -d '\r' < "$ASSIGN" | awk '$1=="wf"||$1=="task"{ x=$2; gsub(/\\/,"/",x); sub(/\/$/,"",x)
+      if (match(x, /^[A-Za-z0-9][A-Za-z0-9_-]*=/)) x=substr(x,1,RLENGTH-1); else sub(/.*\//,"",x); print x; print $4 }') || continue
+    grep -qxF -- "$name" <<<"$rows" && continue
+    if ! grep -qxF -- "$win" <<<"$rows"; then
+      tabs=$(rex window list -s "$S" --json 2>/dev/null) || continue   # no answer: try again next time
+      label=$(jq -r --arg w "$win" '.windows[]? | select(.window_id==$w) | .label // ""' <<<"$tabs")
+      if [ -n "$label" ] && [ "$label" = "$(cat "$LAST/$name" 2>/dev/null)" ]; then
+        rex window rename -s "$S" "$win" "$name 💤" >/dev/null 2>&1 || continue
+      fi
+    fi
+    rm -f "$mark" "$LAST/$name" "$LAST/$name.stop" "$LAST/$name.stopfrag" "$LAST/$name.reported"
+  done
+}
+
+# Remind once of a finished task that still has its line. $LAST/<wt>.<id>.finished holds "<since> [reported]";
+# the board reads it too.
+check_finished() {  # $1 task id, $2 yes when finished now
+  local mark="$LAST/$wt.$1.finished" since told
+  if [ "$2" != yes ]; then rm -f "$mark"; return; fi
+  [ -s "$mark" ] || date +%s > "$mark"
+  read -r since told < "$mark"
+  [ -z "$told" ] && [ "$turn_state" != busy ] && [ $(($(date +%s) - since)) -ge 600 ] || return 0
+  echo "$since reported" > "$mark"
+  echo "REMINDER $wt #$1 finished $((($(date +%s) - since) / 60)) minutes ago and still has its tab. If it is merged or closed, run dispatch.sh --free $wt. If it is on hold, ignore this; it comes once."
+}
+
 pass=0
 while true; do
   # Query the task backend from an assigned worktree for repository-scoped status.
@@ -166,6 +203,7 @@ while true; do
     [ -z "$REQUIRE_WORKFLOW" ] || check_workflow "$dir" "$id"
     prog=""
     sf=""
+    result=""
     if [ "$mode" = wf ]; then
       sf=$(find_state "$dir" "$id")
       if [ -n "$sf" ]; then
@@ -274,6 +312,10 @@ while true; do
       ledger --arg ev model --argjson task "$id" --arg wt "$wt" --arg stage "$stage" --arg provider "$prov" --arg model "$model" --arg effort "$effort"
     fi
     echo "$id $stage $prov $model $effort" > "$LAST/$wt.ledger"
+    finished=no
+    if [ "$stage" = complete ] || [[ "$result" == "RESULT #$id: done"* ]]; then finished=yes
+    elif [ "$stage" = none ] && { [ -e "$LAST/$wt.$id.finished" ] || { [ "$lid" = "$id" ] && [ "$lstage" != none ]; }; }; then finished=yes; fi
+    check_finished "$id" "$finished"
     title="$wt $id $(glyph "$stage")$prog$flag $desc"
     newtitle=0
     if [ "$(cat "$LAST/$wt" 2>/dev/null)" != "$title" ]; then
@@ -285,10 +327,12 @@ while true; do
       echo "CHANGE $title | stage=$stage state=$turn_state${stopfrag:+ $stopfrag}"
     fi
     printf '%s' "$stopfrag" > "$LAST/$wt.stopfrag"
+    echo "$win" > "$LAST/$wt.tab"
   done < <(tr -d '\r' < "$ASSIGN")   # tolerate CRLF from Windows editors
-  for mark in "$LAST"/*.started; do   # forget tasks that are no longer assigned
+  reset_freed
+  for mark in "$LAST"/*.started "$LAST"/*.finished; do   # forget tasks that are no longer assigned
     [ -e "$mark" ] || continue
-    mark_id=${mark%.started}; mark_id=${mark_id##*.}
+    mark_id=${mark%.*}; mark_id=${mark_id##*.}
     tr -d '\r' < "$ASSIGN" | awk -v id="$mark_id" '($1=="wf"||$1=="task") && $3==id { found=1 } END { exit !found }' || rm -f "$mark"
   done
   [ $((pass++ % 6)) != 0 ] || check_unassigned   # about once a minute

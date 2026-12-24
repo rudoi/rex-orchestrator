@@ -10,6 +10,7 @@ Wake (printed):
   - stop=<gate|question|done|blocked|error>, or needs=user / needs=orchestrator
   - a codex question prompt (glyph ❓, state=busy)
   - any line with ERROR/Error/error; a jq "parse error" only on its 3rd consecutive time for a tab
+  - a line that starts with REMINDER (a finished task that still has its tab)
   - a tab offline (⛔ / state=offline) for 3 consecutive lines (printed once, on the 3rd)
   - a tab idle (✋) with stop=unknown(...) and no further change for IDLE_SECS (600): printed once,
     prefixed "IDLE <n>s", scrape included when the line carries one
@@ -148,7 +149,7 @@ class Filter:
         return self._emit(wt, line, wake)
 
     def _plain(self, line):
-        if not line.strip() or not ERR_RE.search(line):
+        if not line.startswith("REMINDER ") and not ERR_RE.search(line):
             return []
         return self._emit("_plain", line, True)
 

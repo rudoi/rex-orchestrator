@@ -12,6 +12,9 @@
 #              there is none. <worktree> can then also be the path of any folder. Two tabs in one worktree
 #              share its branch and files.
 #   --plain    send the brief without the workflow command ("require_workflow": true in the config forbids it)
+# Usage: dispatch.sh --free NAME [--note TEXT] [--force] [--dry-run]
+#   The task in that worktree or side tab is over: marks it free in STATE.md, removes its assign.txt line and
+#   resets the tab's title to "NAME 💤". Safe to repeat. Refused (exit 3) while the worker works, unless --force.
 # Env: ORCH_STATE (state dir), S (Rex worker session; default: configured worker_session).
 # --dry-run prints every action and sends/writes nothing. Claim the task first (tasks.py claim).
 # A bare shell in the pane gets the provider launched first (launch.sh). Another provider or program
@@ -19,12 +22,58 @@
 # Exit: 4 = sent and recorded, but Claude did not start /workflow: look at the pane.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 . "$HERE/portable.sh"
 STATE_DIR="$("$ORCH_PYTHON" "$HERE/config.py" state_dir)" || exit
 export ORCH_STATE="$STATE_DIR"
 export ORCH_REPO="$("$ORCH_PYTHON" "$HERE/config.py" repo)"
+
+ASSIGN="$STATE_DIR/assign.txt"
+# The name of an assignment is its folder's, or the one in "name=path".
+NAME_OF='function name_of(x,  p) { gsub(/\\/,"/",x); sub(/\/$/,"",x)
+  if (match(x, /^[A-Za-z0-9][A-Za-z0-9_-]*=/)) return substr(x, 1, RLENGTH-1)
+  return p[split(x,p,"/")] }'
+line_of() { awk -v w="$1" "$NAME_OF"' { sub(/\r$/, "") } ($1=="wf"||$1=="task") && name_of($2)==w { print; exit }' "$ASSIGN" 2>/dev/null; }
+
+# --free NAME: the tab's task is over. The poller also resets the title of a tab whose line went away; doing
+# it here as well shows the result at once and works while no poller runs.
+if [ "${1:-}" = --free ]; then
+  WT=${2:-}; NOTE="" DRY=0 FORCE=0
+  [[ "$WT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "dispatch.sh: --free needs the name of a tab" >&2; exit 2; }
+  shift 2
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --note) NOTE=${2:?--note needs text}; shift 2 ;;
+      --force) FORCE=1; shift ;;
+      --dry-run) DRY=1; shift ;;
+      *) echo "dispatch.sh: unknown option $1 for --free" >&2; exit 2 ;;
+    esac
+  done
+  S="${S:-$("$ORCH_PYTHON" "$HERE/config.py" worker_session)}"
+  [ -n "$S" ] || { echo "dispatch.sh: set worker_session or S" >&2; exit 1; }
+  LINE=$(line_of "$WT"); ID=""
+  if [ -n "$LINE" ]; then read -r _ _ ID WIN BLK _ <<<"$LINE"
+  elif [ -f "$STATE_DIR/${WT}_ids.txt" ]; then read -r WIN BLK _ < <(tr -d '\r' < "$STATE_DIR/${WT}_ids.txt")
+  else echo "dispatch.sh: no assign.txt line and no ${WT}_ids.txt for $WT" >&2; exit 1; fi
+  if [ "$FORCE" = 0 ] && [ -n "$LINE" ] && rex capture -s "$S" -b "$BLK" --trim 2>/dev/null | grep -v '^[[:space:]]*$' |
+      tail -n 15 | grep -qE 'esc to (interrupt|cancel)|Waiting for [0-9]+ background agent'; then
+    echo "dispatch.sh: the worker in $WT is still working on #$ID; nothing changed. --force frees the tab anyway." >&2; exit 3
+  fi
+  if [ "$DRY" = 1 ]; then echo "DRY: free $WT${ID:+ (#$ID)}: STATE.md block, assign.txt line, title \"$WT 💤\""; exit 0; fi
+  if [ -n "$LINE" ]; then
+    "$ORCH_PYTHON" "$HERE/state.py" --state "$STATE_DIR" assign-free "$WT" "${NOTE:-#$ID ended, freed $(date +%F\ %H:%M)}" >/dev/null || exit
+    echo "$WIN $BLK" > "$STATE_DIR/${WT}_ids.txt" || exit   # the next dispatch finds the tab here
+    tmp=$(mktemp "$STATE_DIR/.assign.XXXXXX") || exit
+    awk -v w="$WT" "$NAME_OF"' ($1=="wf"||$1=="task") && name_of($2)==w { next } { print }' "$ASSIGN" > "$tmp" && mv "$tmp" "$ASSIGN" || exit
+  fi
+  rm -f "$STATE_DIR/.tabs_last/$WT"   # so that the poller titles the tab anew if the same task comes back
+  # Leave a title that somebody gave the tab by hand.
+  label=$(rex window list -s "$S" --json 2>/dev/null | jq -r --arg w "$WIN" '.windows[]? | select(.window_id==$w) | .label // ""')
+  if [[ "$label" =~ ^"$WT "[0-9]+" " ]]; then rex window rename -s "$S" "$WIN" "$WT 💤" >/dev/null || exit; fi
+  if [ -n "$LINE" ]; then echo "freed $WT (was: $LINE)"; else echo "$WT was already free"; fi
+  exit 0
+fi
 
 [ $# -ge 6 ] || { usage >&2; exit 2; }
 WT=$1 ID=$2 PROV=$3 MODEL=$4 EFFORT=$5 CTX=$6; shift 6
@@ -61,7 +110,6 @@ if [ -n "$SIDE" ]; then
 fi
 [[ "$WT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "dispatch.sh: invalid worktree name" >&2; exit 2; }
 [ -f "$CTX" ] || { echo "dispatch.sh: context file not found: $CTX" >&2; exit 2; }
-ASSIGN="$STATE_DIR/assign.txt"
 if [ "$DRY" = 0 ] && { [ ! -f "$ASSIGN" ] || [ ! -f "$STATE_DIR/STATE.md" ]; }; then
   echo "dispatch.sh: initialize state with orch.sh up before dispatching" >&2
   exit 1
@@ -72,11 +120,7 @@ S="${S:-$("$ORCH_PYTHON" "$HERE/config.py" worker_session)}"
 [ -n "$S" ] || { echo "dispatch.sh: set worker_session or S" >&2; exit 1; }
 
 # Window and block: current assign.txt line first, else <wt>_ids.txt
-# The name of an assignment is its folder's, or the one in "name=path".
-NAME_OF='function name_of(x,  p) { gsub(/\\/,"/",x); sub(/\/$/,"",x)
-  if (match(x, /^[A-Za-z0-9][A-Za-z0-9_-]*=/)) return substr(x, 1, RLENGTH-1)
-  return p[split(x,p,"/")] }'
-LINE=$(awk -v w="$WT" "$NAME_OF"' { sub(/\r$/, "") } ($1=="wf"||$1=="task") && name_of($2)==w { print; exit }' "$ASSIGN" 2>/dev/null)
+LINE=$(line_of "$WT")
 WTPATH=""; WIN=""; BLK=""
 if [ -n "$LINE" ]; then read -r _ WTPATH _ WIN BLK OLDDESC <<<"$LINE"; WTPATH=${WTPATH//\\//}; fi
 if [ -n "$SIDE" ]; then

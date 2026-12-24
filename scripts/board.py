@@ -180,8 +180,10 @@ def assignments(state):
         m = re.match(rf"{re.escape(wt)} {tid} (\S+)", title)
         glyphs = m.group(1) if m else "…"
         flagged = any(c in title for c in FLAGS)
+        since = read(os.path.join(state, ".tabs_last", f"{wt}.{tid}.finished")).split()
+        minutes = int(time.time() - int(since[0])) // 60 if since and since[0].isdigit() else 0
         rows.append(dict(wt=wt, id=tid, desc=desc, title=title, glyphs=glyphs, stage=stage, prov=prov,
-                         flagged=flagged, stop=read_stop(state, wt, tid) if flagged else None))
+                         finished=minutes if minutes >= 10 else 0, flagged=flagged, stop=read_stop(state, wt, tid) if flagged else None))
     return rows
 
 
@@ -295,6 +297,9 @@ def draw(state, w, compact=0):
             desc = clip(r["desc"], room)
             out.append(f" {col}{lpad(r['wt'], cw_wt)}  {rpad(r['id'], cw_id)}  {lpad(r['glyphs'], cw_gl)}  "
                        f"{lpad(desc, room)}{N}  {D}{lpad(r['stage'], cw_st)}  {lpad(r['prov'], cw_pr)}{N}")
+        if r["finished"]:
+            ago = f"{r['finished'] // 60}h" if r["finished"] >= 60 else f"{r['finished']}m"
+            out.append(f"   {C}{clip(f'↳ finished {ago} ago, tab not freed', w - 3)}{N}")
         st = None if (r["id"] in ("0", "") and compact) else stop_text(r["stop"])
         if st:
             for line in wrap(st[1], w - 3, 1 if compact else (2 if narrow else 1)):
