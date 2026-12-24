@@ -1,0 +1,10 @@
+; Everything is allowed except reading these folders and listing the home folder. ~/.claude stays readable:
+; Claude Code's own commands need it.
+(version 1)
+(allow default)
+(define (home path) (string-append (param "HOME") path))
+(deny file-read*
+  (subpath (home "/.ssh")) (subpath (home "/.docker")) (subpath (home "/.gemini")) (subpath (home "/.tripo"))
+  (subpath (home "/.aws")) (subpath (home "/.kube")) (subpath (home "/.config")) (literal (home "/.claude.json.backup")))
+(allow file-read* (subpath (home "/.config/gh")) (subpath (home "/.config/git")) (subpath (home "/.config/fish")))
+(deny file-read-data (literal (param "HOME")))

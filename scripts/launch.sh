@@ -6,12 +6,14 @@
 #   - a shell is in the foreground: type the launch command, get past the startup notices and wait
 #     until the input box shows. worker_args in the config adds arguments per driver.
 #   - another program is in the foreground: exit 3 and name it. Swapping is a separate decision.
+#   copy_guard_gb in the config puts scripts/guard first in the PATH of the worker's commands (copy_guard.py).
+#   block_login_reads runs a Claude worker's commands without read access to login folders (macOS).
 #   Trust prompts (folder, repository hooks) are the operator's: exit 5 and leave the prompt open,
 #   unless the config sets "trust_workers": true.
 # Exit: 0 ready, 2 usage, 3 another program is running, 4 pane unreadable or timed out, 5 needs the operator.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
 [ $# -ge 5 ] || { usage >&2; exit 2; }
 . "$HERE/portable.sh"
@@ -62,14 +64,39 @@ esac
 case "$DRIVER" in codex|agy) [ -z "$MAIN_GIT" ] || cmd+=(--add-dir "$MAIN_GIT") ;; esac
 extra=$("$ORCH_PYTHON" "$HERE/config.py" worker_args "$DRIVER") || exit 2
 while IFS= read -r arg; do [ -z "$arg" ] || cmd+=("${arg%$'\r'}"); done <<<"$extra"
+GUARD=$("$ORCH_PYTHON" "$HERE/config.py" copy_guard_gb) || exit 2
+BLOCK=$("$ORCH_PYTHON" "$HERE/config.py" block_login_reads) || exit 2
+if [ -n "$BLOCK" ] && { [ "$DRIVER" != claude ] || [ ! -x /usr/bin/sandbox-exec ]; }; then
+  echo "launch.sh: block_login_reads works for Claude on macOS only; $PROV starts without it" >&2; BLOCK=""
+fi
+if [ -n "$GUARD$BLOCK" ] && [ "$(fg_name)" = nu ]; then
+  echo "launch.sh: the copy guard cannot be set from nu. Start another shell in the pane first" >&2; exit 3
+fi
 CMD="" q="'" escaped="'\\''"
 [ "$style" = sh ] || CMD="& "
+# The shell in the pane fills in its own PATH. Codex drops a changed PATH, so it gets one in its settings.
+gdir=$(native_path "$HERE/guard"); SET="" CODEX_SET=""
+if [ "$style" = ps ]; then
+  gdir=${gdir//\//\\}
+  if [ -n "$GUARD" ] && [ "$DRIVER" = codex ]; then
+    CODEX_SET="-c (\"shell_environment_policy.set={COPY_GUARD_MAX_GB='$GUARD',PATH='${gdir//$q/$q$q};\" + \$env:PATH + \"'}\")"
+  elif [ -n "$GUARD" ]; then
+    SET="\$env:COPY_GUARD_MAX_GB='$GUARD'; \$env:PATH='${gdir//$q/$q$q};' + \$env:PATH; "
+  fi
+elif [ -n "$GUARD" ] && [ "$DRIVER" = codex ]; then
+  CODEX_SET="-c \"shell_environment_policy.set={COPY_GUARD_MAX_GB='$GUARD',PATH='$gdir:\$PATH'}\""
+elif [ -n "$GUARD$BLOCK" ]; then
+  SET="env "
+  [ -z "$GUARD" ] || SET+="COPY_GUARD_MAX_GB=$GUARD PATH='${gdir//$q/$escaped}':\"\$PATH\" "
+  [ -z "$BLOCK" ] || SET+="CLAUDE_CODE_SHELL_PREFIX='${gdir//$q/$escaped}/read_block.sh' "
+fi
+CMD="$SET$CMD"
 for word in "${cmd[@]}"; do
   if [[ "$word" =~ ^[A-Za-z0-9_./:=,@+-]+$ ]]; then CMD+="$word "
   elif [ "$style" = ps ]; then CMD+="'${word//$q/$q$q}' "
   else CMD+="'${word//$q/$escaped}' "; fi
 done
-CMD=${CMD% }
+CMD="${CMD% }${CODEX_SET:+ $CODEX_SET}"
 if [ "$DRY" = 1 ]; then echo "DRY: launch in $BLK: $CMD"; exit 0; fi
 TRUST=$("$ORCH_PYTHON" "$HERE/config.py" trust_workers) || exit 2
 rex send --submit -s "$S" -b "$BLK" "$CMD" || exit 4

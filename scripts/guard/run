@@ -1,0 +1,2 @@
+# Sourced by the programs in this folder: hand the command to copy_guard.py under the program's name.
+exec "${ORCH_PYTHON:-python3}" -I -S "${0%/*}/../copy_guard.py" "${0##*/}" "$@"
