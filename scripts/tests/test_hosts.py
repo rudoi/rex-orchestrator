@@ -76,7 +76,8 @@ def test_workers_keep_remote_paths_as_written(project):
     by = {n: (h, p) for n, h, p in s.workers}
     assert by["one"] == ("box", "D:/work/one")
     assert by["here"][0] == "local"
-    remote = [p for p in s.worktrees if isinstance(p, PurePosixPath)]
+    remote = [p for (_, h, _), p in zip(s.workers, s.worktrees) if h != "local"]
+    assert all(type(p) is PurePosixPath for p in remote)
     assert [str(p) for p in remote] == ["D:/work/one", "D:/work/two"]
 
 
