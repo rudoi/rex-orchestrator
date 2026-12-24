@@ -163,6 +163,47 @@ def test_plain_result_surfaces_without_turn_status(env):
     assert run(env)[0].endswith("result=RESULT #21: done")
 
 
+def age(path, minutes):
+    t = path.stat().st_mtime - minutes * 60
+    os.utime(path, (t, t))
+
+
+def test_task_without_workflow_is_reported_once(env):
+    (env["wt"] / ".rex-orchestrator.json").write_text(json.dumps({"require_workflow": True}), encoding="utf-8")
+    assign = env["state"] / "assign.txt"
+    original = assign.read_text(encoding="utf-8")
+    mark = env["state"] / ".tabs_last" / "wt1.22.started"
+    errors = lambda: [l for l in run(env) if l.startswith("ERROR")]
+    # The previous task's state file is on the same branch, so it must not count for this one.
+    assign.write_text(original.replace(" 21 ", " 22 "), encoding="utf-8")
+    age(env["plan"] / "WORKFLOW_STATE.json", 60)
+    assert errors() == []
+    age(mark, 16)
+    assert len(found := errors()) == 1 and "wt1 #22" in found[0]
+    assert errors() == []
+    # Plain assignments are checked too, and a finished assignment is forgotten.
+    assign.write_text(original.replace("wf ", "task ").replace(" 21 ", " 23 "), encoding="utf-8")
+    assert errors() == [] and not mark.exists()
+    age(env["state"] / ".tabs_last" / "wt1.23.started", 16)
+    assert len(errors()) == 1
+
+
+def test_task_with_workflow_is_never_reported(env):
+    (env["wt"] / ".rex-orchestrator.json").write_text(json.dumps({"require_workflow": True}), encoding="utf-8")
+    run(env)
+    mark = env["state"] / ".tabs_last" / "wt1.21.started"
+    assert mark.read_text(encoding="utf-8").strip() == "ok"
+    (env["plan"] / "WORKFLOW_STATE.json").unlink()  # archived after the merge
+    age(mark, 60)
+    assert not [l for l in run(env) if l.startswith("ERROR")]
+
+
+def test_workflow_check_is_off_by_default(env):
+    (env["plan"] / "WORKFLOW_STATE.json").unlink()
+    run(env)
+    assert not list((env["state"] / ".tabs_last").glob("*.started"))
+
+
 def test_tracking_uses_configured_provider_alias(env):
     (env["wt"] / ".rex-orchestrator.json").write_text(json.dumps({"providers": {"builder": "codex"}}), encoding="utf-8")
     run(env)

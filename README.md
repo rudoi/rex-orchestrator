@@ -49,6 +49,7 @@ cp "$KIT/rex-orchestrator.example.json" .rex-orchestrator.json
 | `operator_names` | Names that mean `user` in a worker's `needs` field and in a `## Needs <name>` heading, such as `["sam"]`. |
 | `coordinator_args`, `worker_args` | Extra CLI arguments per driver, such as `{"claude":["--model","opus"]}`, for `orch.sh` and `launch.sh`. |
 | `trust_workers` | `true` lets `launch.sh` accept folder and repository hook trust prompts. By default it stops and leaves them to you. |
+| `require_workflow` | `true` makes every task start with the project's workflow command: `dispatch.sh` refuses `--plain`, and the Watch pane reports a task that shows no workflow state after 15 minutes. |
 | `dispatch_note` | Text added to the instructions of every dispatch. |
 | `claude_default_model` | Model to restore in Claude Code's user settings after a dispatch, because `/model` rewrites that default. |
 | `screen_process` | `{"match":"text","exclude":["text"]}`. While a process matches, the board shows that the screen is in use. |
