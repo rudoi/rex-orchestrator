@@ -171,7 +171,7 @@ def ensure_panes(state, only=""):
     try:
         subprocess.run([portable.bash(), str(KIT_SCRIPTS / "orch.sh"), "panes"], stdin=subprocess.DEVNULL,
                        capture_output=True, check=False, timeout=60,
-                       env={**os.environ, "REX_BLOCK": pane, "ORCH_STATE": str(state), "ORCH_PANES_ONLY": only})
+                       env={**os.environ, "REX_BLOCK": pane, "ORCH_STATE": str(state), "ORCH_PANES_ONLY": only, "ORCH_PANES_WAIT": "0"})
     except (OSError, subprocess.TimeoutExpired):
         pass
 
@@ -283,7 +283,7 @@ def main(argv):
                     why = nudge(pane, waiting, state, urgent) if pane else "no coordinator pane recorded"
                     if why is None:
                         sent_id, sent_at = newest, time.time()
-                beat = {"pid": os.getpid(), "beat": time.time(), "unread": len(waiting), "held": why,
+                beat = {"pid": os.getpid(), "pane": os.environ.get("REX_BLOCK", ""), "beat": time.time(), "unread": len(waiting), "held": why,
                         "poller": poller.alive(), "restarts": restarts, "last_pass": last_pass(state)}
                 inbox.write(Path(state) / inbox.HEALTH, json.dumps(beat))
                 if sys.stdout.isatty():

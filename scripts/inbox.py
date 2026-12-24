@@ -94,10 +94,25 @@ def trim(state, keep=500):
             write(Path(state) / INBOX, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in kept))
 
 
+def ended(pid):
+    """Whether that process is surely gone. Windows has no harmless way to ask, so there it is never sure."""
+    if os.name == "nt" or not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def health(state):
-    """The watcher's last report plus its age in seconds, or None if it never ran here."""
+    """The watcher's last report plus its age in seconds, or None if none runs here."""
     try:
         data = json.loads((Path(state) / HEALTH).read_text(encoding="utf-8"))
+        if ended(data.get("pid")):
+            return None
         return {**data, "age": max(0, time.time() - float(data["beat"]))}
     except (OSError, ValueError, KeyError, TypeError):
         return None

@@ -13,6 +13,9 @@ Usage: orch.sh up [provider] [repo-dir]
        orch.sh panes
        orch.sh cmd [provider] [repo-dir]
 Run from the project checkout, or set ORCH_REPO or pass repo-dir.
+`up` makes sure this project has one coordinator tab with its Board and Watch panes, and goes to it.
+Run it as often as you like: it opens, starts or stops only what is missing or left over. It keeps a running
+coordinator's conversation. The tab is in the Rex session "orchestrator" (ORCH_SESSION names another).
 `panes` opens whichever of the Board and Watch panes is missing beside the coordinator. Run it in
 the coordinator's pane. `board` replaces the Board pane in this window. ORCH_RESUME=<session-id> makes `cmd claude`
 resume that conversation (restart_self.sh uses it).
@@ -107,6 +110,57 @@ front() {
   printf '%s\n' "$name"
 }
 
+# closed BLOCK: true when Rex answers that the pane is in no tab. After a close in the app, Rex keeps the
+# programs running outside any tab for undo, so a live process does not prove an open pane.
+closed() {
+  REX_BLOCK=$1 rex whoami --json 2>/dev/null | jq -e '.instance_id and .window_id==null' >/dev/null
+}
+
+# take_lock NAME SECONDS: wait that long for $STATE_DIR/NAME. It is given back on exit.
+LOCKS=""
+give_back() { local l; for l in $LOCKS; do rmdir "$STATE_DIR/$l" 2>/dev/null || true; done; }
+trap give_back EXIT
+take_lock() {
+  local end=$((SECONDS + $2))
+  until mkdir "$STATE_DIR/$1" 2>/dev/null; do
+    # One left by a killed run does not count.
+    if [ -n "$(find "$STATE_DIR/$1" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then rmdir "$STATE_DIR/$1" 2>/dev/null || true; continue; fi
+    [ $SECONDS -lt $end ] || return 1
+    sleep 1
+  done
+  LOCKS="$LOCKS $1"
+}
+
+# stop_leftover_watcher: end the watcher whose pane was closed, so that a new one can start.
+stop_leftover_watcher() {
+  local pid
+  pid=$(jq -r '.pid // empty' "$STATE_DIR/.watcher.json" 2>/dev/null)
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  if [ -n "$ORCH_WINDOWS" ]; then taskkill //F //PID "$pid" >/dev/null 2>&1 || true
+  else
+    kill "$pid" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$STATE_DIR/.watcher.json"
+  echo "stopped the watcher of a closed tab"
+}
+
+# find_coordinator SESSION: this project's coordinator pane if its tab is open. That is the recorded pane, or
+# else an agent in the project's folder in one of the "orchestrator" tabs.
+find_coordinator() {
+  local block cwd
+  block=$(cat "$STATE_DIR/.coordinator" 2>/dev/null || true)
+  if [ -n "$block" ] && ! closed "$block"; then echo "$block"; return; fi
+  [ -n "$1" ] || return 0
+  for block in $(rex session inspect "$1" --json | jq -r '.windows[] | select((.label // "") | startswith("orchestrator"))
+      | .layers[]?.blocks[]?.block_id'); do
+    case "$(front "$1" "$block")" in claude|codex|codex-*|agy|antigravity*) ;; *) continue ;; esac
+    cwd=$(rex block call -s "$1" -b "$block" process '{}' 2>/dev/null | jq -r '(.foreground // .child // {}).cwd // ""')
+    if [ "${cwd//\\//}" = "$repo" ]; then echo "$block"; return; fi
+  done
+}
+
 # revive SESSION BLOCK SCRIPT: Rex restored one of our panes as a bare shell, so type its command in.
 revive() {
   local cmd
@@ -122,12 +176,10 @@ revive() {
 
 # ensure_panes SESSION WINDOW BLOCK: open the Board and Watch panes that are missing.
 ensure_panes() {
-  local lock="$STATE_DIR/.panes.lock" board block
-  # Two callers at once (the watcher and a briefing) must not both open a pane.
-  if ! mkdir "$lock" 2>/dev/null; then
-    [ -n "$(find "$lock" -maxdepth 0 -mmin +2 2>/dev/null)" ] || return 0
-  fi
-  trap 'rmdir "$STATE_DIR/.panes.lock" 2>/dev/null || true' EXIT
+  local board block pane
+  # Two callers at once (the watcher and a briefing) must not both open a pane. The Board and the Watch
+  # pane try again in a minute; anyone else waits.
+  take_lock .panes.lock "${ORCH_PANES_WAIT:-20}" || return 0
   board=
   for block in $(labelled "$1" "$2" Board); do
     case "$(front "$1" "$block")" in
@@ -139,7 +191,11 @@ ensure_panes() {
   if [ -z "$board" ]; then board=$(add_board "$1" "$2" "$3"); echo "opened Board"; fi
   [ "${ORCH_PANES_ONLY:-}" != Board ] || return 0
   # The watcher's heartbeat counts, wherever its pane is: a second watcher would report twice.
-  case "$("$ORCH_PYTHON" "$HERE/inbox.py" "$STATE_DIR" --status)" in up*) return 0 ;; esac
+  case "$("$ORCH_PYTHON" "$HERE/inbox.py" "$STATE_DIR" --status)" in up*)
+    pane=$(jq -r '.pane // empty' "$STATE_DIR/.watcher.json" 2>/dev/null || true)
+    if [ -z "$pane" ] || ! closed "$pane"; then return 0; fi
+    stop_leftover_watcher ;;
+  esac
   for block in $(labelled "$1" "$2" Watch); do
     case "$(front "$1" "$block")" in
       -*|fish|zsh|pwsh|powershell) revive "$1" "$block" watcher; echo "restarted Watch"; return 0 ;;
@@ -172,14 +228,27 @@ esac
 case "$1" in
   up)
     mkdir -p "$STATE_DIR"
+    take_lock .up.lock 60 || { echo "Another orch.sh up is still running for this project." >&2; exit 1; }
     for file in STATE.md RULES.md assign.txt ledger.jsonl; do
       if [ ! -e "$STATE_DIR/$file" ]; then
         (set -o noclobber; cat "$TEMPLATES/$file" > "$STATE_DIR/$file")
       fi
     done
-    session=$(rex ls --json | jq -r '.sessions[] | select(.label=="orchestrator") | .session_id' | head -1)
-    if [ -z "$session" ]; then
-      created=$(rex new orchestrator -c "$repo" --json)
+    name=${ORCH_SESSION:-orchestrator}
+    session=$(rex ls --json | jq -r --arg n "$name" '.sessions[] | select(.label==$n or .session_id==$n) | .session_id' | head -1)
+    block=$(find_coordinator "$session")
+    running=""
+    if [ -n "$block" ]; then
+      session=$(REX_BLOCK=$block rex whoami --json | jq -er '.session_id')
+      running=$(front "$session" "$block"); running=${running#-}
+      case "$running" in
+        codex-*) running=codex ;; antigravity*) running=agy ;;
+        fish|zsh|bash|sh|dash|ksh|nu|pwsh|powershell) running="" ;;   # the agent has ended: start it here again
+        claude|codex|agy) ;;
+        *) echo "The coordinator's tab runs '${running:-something Rex cannot name}'. End that, then run this again." >&2; exit 1 ;;
+      esac
+    elif [ -z "$session" ]; then
+      created=$(rex new "$name" -c "$repo" --window "orchestrator ($prov)" --json)
       session=$(jq -er '.session_id' <<<"$created")
       block=$(rex session inspect -s "$session" --json | jq -er '.windows[0].block_ids[0] // .initial_windows[0].block_ids[0]')
     else
@@ -189,7 +258,21 @@ case "$1" in
     printf '%s\n' "$block" > "$STATE_DIR/.coordinator"
     window=$(REX_BLOCK=$block rex whoami --json | jq -r '.window_id')
     ensure_panes "$session" "$window" "$block"
-    rex send --submit -s "$session" -b "$block" "$(full_cmd "$(pane_style "$session" "$block")")"
+    if [ -z "$running" ]; then
+      rex send --submit -s "$session" -b "$block" "$(full_cmd "$(pane_style "$session" "$block")")"
+      # Hold the lock until it runs, so that a second call does not type the command again.
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        sleep 1; running=$(front "$session" "$block")
+        case "$running" in "$driver"|"$driver"-*) break ;; esac
+        running=""
+      done
+      [ -n "$running" ] || echo "$prov has not started yet. Look at the tab: it may have ended or be asking something." >&2
+      echo "started $prov"
+    fi
+    rex window focus "$window" -s "$session" >/dev/null 2>&1 || true
+    if [ -n "${2:-}" ] && [ -n "$running" ] && [ "${running%%-*}" != "$driver" ]; then
+      echo "The coordinator runs $running. To change to $prov, end it in its tab and run this again." >&2; exit 1
+    fi
     echo 'Orchestrator window ready.'
     ;;
   board)

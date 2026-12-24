@@ -110,7 +110,7 @@ Known limits on Windows:
 ## Quick start
 
 1. Open a Rex session for workers and start an agent in each existing worktree. Set `worker_session` to that session label.
-2. In the project's main checkout, run `"$KIT/scripts/orch.sh" up`. It opens the coordinator, the board and the watcher, and seeds the local state files, including an empty routing ledger. Edit the configured merge rules before dispatching repository changes.
+2. In the project's main checkout, run `"$KIT/scripts/orch.sh" up`. It opens the coordinator, the board and the watcher, and seeds the local state files, including an empty routing ledger. Run the same command whenever you want to get back to it: it keeps a running coordinator and only opens or starts what is missing. Edit the configured merge rules before dispatching repository changes.
 3. From the project checkout run `"$KIT/scripts/survey.sh"`. Choose an idle worker, run `"$KIT/scripts/tasks.py" list`, then claim the task with `"$KIT/scripts/tasks.py" --repo "$WORKER_PATH" claim "$TASK_ID"`.
 4. Follow the [dispatch playbook](playbooks/dispatch.md) to record the pane IDs and preview a plain task. Check the [Watch pane](playbooks/tabs.md) to see the worker's progress and gates. Finish the task with the adapter after checking the result.
 

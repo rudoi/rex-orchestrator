@@ -263,3 +263,54 @@ def test_side_tabs_show_their_own_stage_and_state(env):
     rex("window", "close", loose[0])
     poll()
     assert not marks[0].exists()
+
+
+def up(env, *args, **more):
+    return subprocess.Popen([BASH, str(SCRIPTS / "orch.sh"), "up", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8", cwd=env.repo, env={**env.env, "ORCH_SESSION": env.session, "REX_BLOCK": "", **more})
+
+
+def done(p, code=0):
+    out = p.communicate(timeout=90)[0]
+    assert p.returncode == code, out
+    return out.splitlines()
+
+
+def test_up_restarts_an_ended_agent_and_then_changes_nothing(env):
+    (env.state / ".coordinator").write_text(env.pane + "\n", encoding="utf-8")
+    first, second = up(env), up(env)   # at the same time
+    out = sorted([done(first), done(second)], key=len)
+    assert out[0] == ["Orchestrator window ready."], out
+    assert out[1] == ["opened Board", "opened Watch", "started claude", "Orchestrator window ready."], out
+    assert env.until(lambda: inbox.health(env.state)) and "Try something" in env.screen()
+    before = env.windows()
+    env.type("half a dra")
+    assert done(up(env)) == ["Orchestrator window ready."]
+    assert "claude" in done(up(env, "codex"), 1)[-1]
+    # A lost record is found again by the tab's name and folder.
+    rex("window", "rename", before[0]["window_id"], "orchestrator (claude)", "-s", env.session)
+    (env.state / ".coordinator").unlink()
+    assert done(up(env)) == ["Orchestrator window ready."]
+    assert (env.state / ".coordinator").read_text(encoding="utf-8").strip() == env.pane
+    assert "half a dra" in env.screen()
+    assert [w["layers"] for w in env.windows()] == [w["layers"] for w in before]
+
+
+def test_up_replaces_the_watcher_of_a_closed_tab(env):
+    # "--version" makes the real program in the new tab print one line and end: no model runs.
+    config = json.loads((env.state / "config.json").read_text(encoding="utf-8"))
+    (env.state / "config.json").write_text(json.dumps({**config, "coordinator_args": {"claude": ["--version"]}}), encoding="utf-8")
+    old = json.loads(rex("window", "new", "old", "-s", env.session, "-c", str(env.repo), "--json"))
+    env.env["REX_BLOCK"] = old["block_ids"][0]
+    env.orch("panes")
+    assert env.until(lambda: inbox.health(env.state))
+    pid = inbox.health(env.state)["pid"]
+    # A tab closed in the app can be brought back for a while: its programs keep running outside any tab.
+    for layer in env.windows()[1]["layers"]:
+        for block in layer["blocks"]:
+            rex("api", "call", "session.detach_block", json.dumps({"session_id": env.session, "block_id": block["block_id"]}))
+    assert len(env.windows()) == 1 and not inbox.ended(pid)
+    out = done(up(env))
+    assert out[:3] == ["opened Board", "stopped the watcher of a closed tab", "opened Watch"], out
+    assert len(env.windows()) == 2 and len(env.panes("Watch", 1)) == len(env.panes("Board", 1)) == 1
+    assert env.until(lambda: (inbox.health(env.state) or {}).get("pid") not in (None, pid)) and inbox.ended(pid)
