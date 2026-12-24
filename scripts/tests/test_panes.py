@@ -16,6 +16,7 @@ sys.path.insert(0, str(SCRIPTS))
 import board  # noqa: E402
 import inbox  # noqa: E402
 import portable  # noqa: E402
+import watch_filter  # noqa: E402
 
 BASH = portable.bash()
 
@@ -263,6 +264,75 @@ def test_side_tabs_show_their_own_stage_and_state(env):
     rex("window", "close", loose[0])
     poll()
     assert not marks[0].exists()
+
+
+def test_finished_tasks_free_their_tabs(env):
+    """The poller reminds of a finished task once, and a tab whose line went away gets its idle title."""
+    def tab(label, screen="❯ "):
+        w = json.loads(rex("window", "new", label, "-s", env.session, "-c", str(env.repo), "--shell", "none", "--json",
+                           "--env", f"SENT={env.tmp / 'sent'}", "--env", f"FIRST_SCREEN={screen}", "--", str(env.bin / "claude")))
+        assert env.until(lambda: env.screen(w["block_ids"][0]).strip())
+        return w["window_id"], w["block_ids"][0]
+
+    def call(script, *args, code=0, **more):
+        p = subprocess.run([BASH, str(SCRIPTS / script), *args], capture_output=True, text=True, encoding="utf-8",
+                           env={**env.env, **more}, timeout=60)
+        assert p.returncode == code, p.stdout + p.stderr
+        return p.stdout
+
+    poll = lambda: call("tabs.sh", env.session, str(env.state / "assign.txt"), TABS_ONCE="1").splitlines()
+    label = lambda t: next(w["label"] for w in env.windows() if w["window_id"] == t[0])
+    assign, last = env.state / "assign.txt", env.state / ".tabs_last"
+    plans = {}
+    for number, stage in ((7, "complete"), (8, "review_gate")):
+        plans[number] = env.repo / "plans" / f"{number}-Task" / "WORKFLOW_STATE.json"
+        plans[number].parent.mkdir(parents=True)
+        plans[number].write_text(json.dumps({"work_number": number, "stage": stage}), encoding="utf-8")
+    one, two, chat = tab("one"), tab("two"), tab("chat")
+    busy = tab("busy", "✽ Working (3s)\r\n❯ \r\n  esc to interrupt")
+    line = lambda name, number, t: f"wf {name}={env.repo} {number} {t[0]} {t[1]} some work\n"
+    assign.write_text(line("one", 7, one) + line("two", 8, two) + line("chat", 9, chat) + line("busy", 10, busy), encoding="utf-8")
+    (env.state / "STATE.md").write_text("## Assignments\n\n### #7 some work: one, claude\n\n### #8 some work: two, claude\n", encoding="utf-8")
+
+    # Finished: stage complete, or a state file that was there and went away. A task that never had one is not.
+    poll()
+    plans[8].unlink()
+    assert not [l for l in poll() if l.startswith("REMINDER")]
+    marks = sorted(last.glob("*.finished"))
+    assert [m.name for m in marks] == ["one.7.finished", "two.8.finished"]
+    for m in marks:
+        m.write_text(str(int(m.read_text(encoding="utf-8")) - 660), encoding="utf-8")
+    reminders = [l for l in poll() if l.startswith("REMINDER")]
+    assert [l.split()[1:3] for l in reminders] == [["one", "#7"], ["two", "#8"]]
+    assert watch_filter.Filter().feed(reminders[0]) == [reminders[0]]
+    assert poll() == []
+    assert "\n".join(board.draw(str(env.state), 80)).count("tab not freed") == 2
+
+    # The command frees a tab, twice without harm, and refuses a working one.
+    assert label(one).startswith("one 7 ✅")
+    assert "freed one" in call("dispatch.sh", "--free", "one", "--note", "merged")
+    assert label(one) == "one 💤" and "one=" not in assign.read_text(encoding="utf-8")
+    assert "### one: free (merged)" in (env.state / "STATE.md").read_text(encoding="utf-8")
+    assert (env.state / "one_ids.txt").read_text(encoding="utf-8").split() == list(one)
+    assert "already free" in call("dispatch.sh", "--free", "one")
+    before = assign.read_text(encoding="utf-8")
+    call("dispatch.sh", "--free", "busy", code=3)
+    assert assign.read_text(encoding="utf-8") == before and label(busy).startswith("busy 10")
+
+    # A line deleted by hand is enough, also when a pass that was under way brought the old title back.
+    # A title that somebody chose stays.
+    rex("window", "rename", "-s", env.session, chat[0], "names 💬")
+    assign.write_text(line("busy", 10, busy), encoding="utf-8")
+    (last / "one").write_text("one 7 ✅ some work", encoding="utf-8")
+    rex("window", "rename", "-s", env.session, one[0], "one 7 ✅ some work")
+    poll()
+    assert (label(one), label(two), label(chat)) == ("one 💤", "two 💤", "names 💬")
+    assert label(busy).startswith("busy 10") and not list(last.glob("*.finished"))
+
+    # The same task can come back.
+    assign.write_text(line("one", 7, one), encoding="utf-8")
+    poll()
+    assert label(one).startswith("one 7 ✅")
 
 
 def up(env, *args, **more):

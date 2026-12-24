@@ -116,6 +116,12 @@ Known limits on Windows:
 
 Plain prompts work with any project. For staged dispatch, add a worker workflow to your project and implement the [STOP.json protocol](docs/worker-stops.md).
 
+## Free a tab
+
+When a task is merged or closed, run `scripts/dispatch.sh --free NAME`. It marks the worktree or side tab free in `STATE.md`, removes its line from `assign.txt`, and sets the tab's title to `NAME 💤`. It refuses while the worker is working (`--force` skips that check), and running it again does no harm. If you delete the line by hand, the Watch pane resets the title. A title that you gave the tab yourself stays.
+
+A finished task that keeps its tab for 10 minutes gets one reminder in the coordinator's inbox and a hint on the board. A task counts as finished when its workflow is complete, when its workflow state file was there and has been archived, or when a plain task reports `RESULT #<id>: done`.
+
 ## Board
 
 The right pane shows assignments, stages, providers, holds, screen reservations, and quota snapshots. **Needs you** includes operator requests recorded in state and current worker stops addressed to the user. View a one-shot board with `scripts/board.sh --once` from the project, or put a new board beside the current Rex pane with `scripts/orch.sh board`. It replaces the board in the same Rex window and leaves other windows alone. See [narrow and wide examples](docs/board.md) rendered from fake data.
