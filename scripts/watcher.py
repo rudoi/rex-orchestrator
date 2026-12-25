@@ -42,18 +42,21 @@ ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|
 RUNNING = re.compile(r"^\d+ (?:shells?|monitors?)(?:, \d+ (?:shells?|monitors?))* still running$")
 
 
-def rex(*args):
+def rex(*args, server=""):
+    """Rex's output, or None. server is another machine's Rex server (rex -S); "" is this machine's."""
+    where = ["-S", server] if server else []
+    wait = float(os.environ.get("ORCH_REMOTE_TIMEOUT", 60)) if server else 15
     try:
-        p = subprocess.run(portable.command(["rex", *args]), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=15)
+        p = subprocess.run(portable.command(["rex", *where, *args]), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=wait)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return p.stdout if p.returncode == 0 else None
 
 
-def rex_json(*args):
+def rex_json(*args, server=""):
     try:
-        return json.loads(rex(*args) or "")
+        return json.loads(rex(*args, server=server) or "")
     except json.JSONDecodeError:
         return None
 
@@ -119,15 +122,15 @@ def blocker(foreground, records, screen, midturn=False):
     return "you are typing" if text else None
 
 
-def look(pane, midturn=False):
-    """(blocker, screen) for an agent's pane now."""
-    process = rex_json("block", "call", "-s", pane, "-b", pane, "process", "{}")
+def look(pane, midturn=False, server=""):
+    """(blocker, screen) for an agent's pane now. server: as for rex()."""
+    process = rex_json("block", "call", "-s", pane, "-b", pane, "process", "{}", server=server)
     if process is None:
         return "pane not found", ""
     front = process.get("foreground") or {}
     name = re.split(r"[/\\]", front.get("argv0") or front.get("name") or "")[-1].lower().removesuffix(".exe")
-    status = rex_json("block", "call", "-s", pane, "-b", pane, "program_status", "{}") or {}
-    screen = (rex_json("block", "call", "-s", pane, "-b", pane, "format", '{"format":"vt"}') or {}).get("content", "")
+    status = rex_json("block", "call", "-s", pane, "-b", pane, "program_status", "{}", server=server) or {}
+    screen = (rex_json("block", "call", "-s", pane, "-b", pane, "format", '{"format":"vt"}', server=server) or {}).get("content", "")
     return blocker(name, status.get("records") or [], screen, midturn), screen
 
 

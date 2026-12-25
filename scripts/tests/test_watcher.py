@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -131,6 +132,50 @@ def test_tell_queues_for_this_checkouts_coordinator_and_a_sibling(tmp_path):
     [row] = inbox.unread(theirs)
     assert row["urgent"] and row["text"] == "MESSAGE from worker-a (URGENT): PLAYING NOW"
 
+
+FAKE_HOST_REX = """#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]
+srv = ""
+if a[:1] == ["-S"]:
+    srv, a = a[1], a[2:]
+with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as f:
+    f.write((srv or "local") + " " + " ".join(a) + "\\n")
+if srv != "box.example" or "pane-r" not in a:
+    sys.exit(1)
+if a[:2] == ["block", "call"]:
+    print(json.dumps({"process": {"foreground": {"argv0": "claude"}},
+                      "program_status": {"records": [{"state": "idle"}]},
+                      "format": {"content": "done\\n────\\n❯ \\n────\\n"}}[a[-2]]))
+"""
+
+
+def test_tell_reaches_a_pane_on_another_host(tmp_path):
+    repo, state, bin_dir = (tmp_path / n for n in ("worker-a", "state", "bin"))
+    for d in (repo, state, bin_dir):
+        d.mkdir()
+    (repo / ".rex-orchestrator.json").write_text(json.dumps(
+        {"state_dir": str(state), "hosts": {"box": {"server": "box.example"}}}), encoding="utf-8")
+    fake = bin_dir / "rex"
+    fake.write_text(FAKE_HOST_REX, encoding="utf-8", newline="\n")
+    fake.chmod(0o755)
+    log = tmp_path / "rexcalls"
+    git = os.path.dirname(shutil.which("git") or "")   # without the real rex
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("ORCH_")},
+           "PATH": os.pathsep.join(p for p in (str(bin_dir), git) if p), "FAKE_LOG": str(log)}
+
+    def tell_there(*args):
+        return subprocess.run([sys.executable, str(SCRIPTS / "tell.py"), "--from", "tester", *args], capture_output=True,
+                              text=True, encoding="utf-8", cwd=repo, env=env)
+
+    p = tell_there("--to", "pane-r", "hello")
+    assert (p.returncode, p.stdout) == (0, "sent\n"), p.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls[0].startswith("local block call")
+    assert "box.example send --submit -s pane-r -b pane-r [from tester] hello" in calls
+    assert not any(c.startswith("local send") for c in calls)
+    p = tell_there("--to", "pane-z", "--wait", "0", "hello")
+    assert p.returncode == 3 and "not found on this machine or any configured host" in p.stderr
 
 def test_inbox_trim_keeps_unread_events_and_ids(tmp_path):
     for i in range(12):
