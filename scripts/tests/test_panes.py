@@ -335,6 +335,52 @@ def test_finished_tasks_free_their_tabs(env):
     assert label(one).startswith("one 7 ✅")
 
 
+def test_newest_state_file_counts(env):
+    """A task with an old copy of its state file shows the newer one, and a lasting difference is reported once."""
+    def poll():
+        p = subprocess.run([BASH, str(SCRIPTS / "tabs.sh"), env.session, str(env.state / "assign.txt")], capture_output=True, text=True,
+                           encoding="utf-8", env={**env.env, "TABS_ONCE": "1"}, timeout=60)
+        assert p.returncode == 0, p.stderr
+        return p.stdout.splitlines()
+
+    def write(path, age, **state):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        os.utime(path, (time.time() - age,) * 2)
+
+    title = lambda: env.windows()[0]["label"]
+    in_plans, top = env.repo / "plans" / "0007-Two copies" / "WORKFLOW_STATE.json", env.repo / "WORKFLOW_STATE.json"
+    steps = {"sequenced_stages": ["a", "b", "c"], "implementation_progress": {"completed_stages": ["a", "b"]}}
+    window = env.windows()[0]["window_id"]
+    (env.state / "assign.txt").write_text(f"wf {env.repo} 7 {window} {env.pane} two copies\n", encoding="utf-8")
+    write(env.repo / "plans" / "0077-Other" / "WORKFLOW_STATE.json", 0, work_number="0077", stage="staging")
+    write(in_plans, 900, work_number="0007", stage="plan")
+    write(top, 60, work_number="0007", stage="implementing", **steps)
+    assert not [l for l in poll() if l.startswith("ERROR")]
+    assert title().startswith("repo 7 🔨2/3")
+    mark = env.state / ".tabs_last" / "repo.7.copies"
+    mark.write_text(str(int(mark.read_text(encoding="utf-8")) - 660), encoding="utf-8")
+    errors = [l for l in poll() if l.startswith("ERROR")]
+    assert len(errors) == 1 and "WORKFLOW_STATE.json says implementing 2/3 (changed last, used); plans/0007-Two copies/" in errors[0]
+    assert watch_filter.Filter().feed(errors[0]) == errors
+    assert not [l for l in poll() if l.startswith("ERROR")]
+
+    # The plan folder's copy counts when it is the newer one. Equal copies end the report.
+    write(in_plans, 0, work_number=7, stage="testing", **steps)
+    poll()
+    assert title().startswith("repo 7 🧪") and mark.exists()
+    write(top, 30, work_number="0007", stage="testing", **steps)
+    poll()
+    assert not mark.exists()
+
+    # Without a matching number the branch decides, again by the newest file.
+    branch = env.git("branch", "--show-current")
+    write(in_plans, 300, work_number=70, stage="plan", branch=branch)
+    write(top, 30, work_number=71, stage="staging", branch=branch)
+    poll()
+    assert title().startswith("repo 7 📦")
+
+
 def up(env, *args, **more):
     return subprocess.Popen([BASH, str(SCRIPTS / "orch.sh"), "up", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", cwd=env.repo, env={**env.env, "ORCH_SESSION": env.session, "REX_BLOCK": "", **more})

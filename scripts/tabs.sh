@@ -20,6 +20,9 @@
 #   When a line goes away, the tab's title becomes "<name> 💤", unless somebody renamed the tab meanwhile.
 #   A finished task that keeps its line for 10 minutes prints one "REMINDER <wt> #<id> ..." line. Finished
 #   means stage complete, a workflow state file that was there and is gone (archived), or RESULT: done.
+#   When a task has several state files (a copy at the worktree's top and one in its plan folder), the one
+#   changed last counts. If they disagree on stage or progress for 10 minutes, one "ERROR <wt> #<id> ..."
+#   line names them.
 # TABS_ONCE=1 runs a single pass (tests).
 # Ledger: every stage transition, provider switch and model/effort change is appended to ledger.jsonl
 # beside the assignments file (one JSON object per line). ledger.sh annotates and reports.
@@ -87,20 +90,43 @@ glyph() {
 
 # Find this task's WORKFLOW_STATE.json: work_number == task id, else branch == the
 # worktree's current branch (agents sometimes pick their own work number). A side tab matches by
-# number only: the branch belongs to the worktree's own task.
+# number only: the branch belongs to the worktree's own task. Of several matches the file changed last
+# wins. $LAST/.states lists all that match by number, newest first.
 find_state() {
   local dir=$1 id=$2 br f n
+  : > "$LAST/.states"
   br=$(git -C "$dir" --no-optional-locks branch --show-current 2>/dev/null)
   { find "$dir/plans" -name WORKFLOW_STATE.json -not -path '*/archive/*' 2>/dev/null
-    [ -f "$dir/WORKFLOW_STATE.json" ] && echo "$dir/WORKFLOW_STATE.json"; } > "$LAST/.cands"
-  while read -r f; do
+    [ -f "$dir/WORKFLOW_STATE.json" ] && echo "$dir/WORKFLOW_STATE.json"; } > "$LAST/.found"
+  [ -s "$LAST/.found" ] || return
+  tr '\n' '\0' < "$LAST/.found" | xargs -0 ls -t > "$LAST/.cands" 2>/dev/null
+  # grep narrows the many old plans down in one go; jq decides.
+  while IFS= read -r f; do
     n=$(jq -r '.work_number // empty' "$f" 2>/dev/null)
-    [[ "$n" =~ ^[0-9]+$ ]] && [ "$((10#$n))" = "$id" ] && { echo "$f"; return; }
-  done < "$LAST/.cands"
+    [[ "$n" =~ ^[0-9]+$ ]] && [ "$((10#$n))" = "$id" ] && echo "$f" >> "$LAST/.states"
+  done < <(tr '\n' '\0' < "$LAST/.cands" | xargs -0 grep -lE "\"work_number\"[[:space:]]*:[[:space:]]*\"?0*$id([^0-9]|\$)" 2>/dev/null)
+  [ ! -s "$LAST/.states" ] || { head -n 1 "$LAST/.states"; return; }
   [ -z "$side" ] || return
-  while read -r f; do
+  while IFS= read -r f; do
     [ -n "$br" ] && [ "$(jq -r '.branch // empty' "$f" 2>/dev/null)" = "$br" ] && { echo "$f"; return; }
   done < "$LAST/.cands"
+}
+
+# Report state files of one task that disagree for 10 minutes, once. A worker may write its copies one after
+# the other. $LAST/<wt>.<id>.copies holds "<since> [reported]". Uses the list that find_state left.
+check_copies() {  # $1 worktree path, $2 task id
+  local mark="$LAST/$wt.$2.copies" f says text="" first="" differ="" since told
+  while IFS= read -r f; do
+    says=$(jq -r '"\(.stage) \((.implementation_progress.completed_stages//[])|length)/\((.sequenced_stages//[])|length)"' "$f" 2>/dev/null) || continue
+    if [ -z "$first" ]; then first=$says; text="${f#"$1"/} says $says (changed last, used)"
+    else text="$text; ${f#"$1"/} says $says"; [ "$says" = "$first" ] || differ=1; fi
+  done < "$LAST/.states"
+  if [ -z "$differ" ]; then rm -f "$mark"; return; fi
+  [ -s "$mark" ] || date +%s > "$mark"
+  read -r since told < "$mark"
+  [ -z "$told" ] && [ $(($(date +%s) - since)) -ge 600 ] || return 0
+  echo "$since reported" > "$mark"
+  echo "ERROR $wt #$2 has workflow state files that disagree: $text. Have the worker bring the old copy up to date or remove it."
 }
 
 # Report a task that runs without the workflow, once. $LAST/<wt>.<id>.started dates the task's first
@@ -206,6 +232,7 @@ while true; do
     result=""
     if [ "$mode" = wf ]; then
       sf=$(find_state "$dir" "$id")
+      check_copies "$dir" "$id"
       if [ -n "$sf" ]; then
         stage=$(jq -r '.stage' "$sf")
         prog=$(jq -r 'if .stage=="implementing" and ((.sequenced_stages//[])|length)>0
@@ -330,7 +357,7 @@ while true; do
     echo "$win" > "$LAST/$wt.tab"
   done < <(tr -d '\r' < "$ASSIGN")   # tolerate CRLF from Windows editors
   reset_freed
-  for mark in "$LAST"/*.started "$LAST"/*.finished; do   # forget tasks that are no longer assigned
+  for mark in "$LAST"/*.started "$LAST"/*.finished "$LAST"/*.copies; do   # forget tasks that are no longer assigned
     [ -e "$mark" ] || continue
     mark_id=${mark%.*}; mark_id=${mark_id##*.}
     tr -d '\r' < "$ASSIGN" | awk -v id="$mark_id" '($1=="wf"||$1=="task") && $3==id { found=1 } END { exit !found }' || rm -f "$mark"
