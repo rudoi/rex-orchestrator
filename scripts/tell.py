@@ -13,6 +13,7 @@ A coordinator's message goes into its inbox, and its watcher announces it when t
 Coordinators are known from this checkout's config: its own, and the ones in quota_ledgers.
 Any other pane has no inbox. The text is typed there once no prompt is open and the input box is empty,
 even while the agent works. Only Claude Code's box can be checked, so other programs are refused.
+A pane that this machine's Rex does not have is looked for on the configured hosts (rex -S).
 Exit codes: 0 queued or sent, 3 not sent (the reason is printed), 2 wrong arguments.
 """
 import argparse
@@ -34,6 +35,14 @@ def find_coordinator(target, settings):
         pane = watcher.coordinator(state)
         if pane and (pane == target or (len(target) >= 6 and pane.endswith(target))):
             return state
+    return None
+
+
+def find_server(pane, settings):
+    """The Rex server that has this pane: "" for this machine, None when no configured host has it."""
+    for spec in settings.hosts.values():
+        if watcher.rex_json("block", "call", "-s", pane, "-b", pane, "process", "{}", server=spec["server"]) is not None:
+            return spec["server"]
     return None
 
 
@@ -66,9 +75,18 @@ def main(argv):
         else:
             print("queued")
         return 0
+    server = find_server(args.to, settings)
+    if server is None:
+        print("tell: not sent: pane not found on this machine or any configured host", file=sys.stderr)
+        return 3
+    how = {}
+    if server:
+        how = {"look": lambda pane, midturn: watcher.look(pane, midturn, server=server),
+               "send": lambda line: watcher.rex("send", "--submit", "-s", args.to, "-b", args.to, line,
+                                                server=server) is not None}
     end = time.time() + args.wait
     while True:
-        why = watcher.type_line(args.to, f"[from {sender}] {text}", midturn=True)
+        why = watcher.type_line(args.to, f"[from {sender}] {text}", midturn=True, **how)
         if why is None:
             print("sent")
             return 0
