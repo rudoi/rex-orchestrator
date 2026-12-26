@@ -276,10 +276,10 @@ def check(program, args, limit, home=None):
     return taken
 
 
-def real(program):
+def unguarded():
+    """The PATH without the guard's own folder."""
     here = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard"))
-    folders = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and os.path.realpath(p) != here]
-    return shutil.which(program, path=os.pathsep.join(folders))
+    return os.pathsep.join(p for p in os.environ.get("PATH", "").split(os.pathsep) if p and os.path.realpath(p) != here)
 
 
 def main():
@@ -287,7 +287,7 @@ def main():
         print(__doc__)
         return 0 if sys.argv[1:] in (["-h"], ["--help"]) else 2
     program, args = sys.argv[1], sys.argv[2:]
-    path = real(program)
+    path = shutil.which(program, path=unguarded())
     if not path:
         print(f"{program}: command not found", file=sys.stderr)
         return 127
@@ -300,6 +300,8 @@ def main():
     except (OSError, ValueError) as why:   # an unreadable --files-from list, a limit that is no number
         print(f"copy guard: refused {program}, nothing was copied: cannot check it ({why})", file=sys.stderr)
         return 3
+    if program == "rsync":   # macOS's rsync starts "rsync --server . TARGET" through the PATH: this copy is checked already
+        os.environ["PATH"] = unguarded()
     if taken is None and os.name != "nt":
         os.execv(path, [program, *args])
     return subprocess.run([path, *args], input=taken).returncode
