@@ -55,7 +55,7 @@ RS=$S RSRV=""
 RX() {
   if [ -n "$RSRV" ]; then timeout "${ORCH_REMOTE_TIMEOUT:-60}" rex -S "$RSRV" "$@"; else rex "$@"; fi
 }
-declare -A MIRROR_OF MIRROR_OK   # per pass: host -> mirror dir, and whether this pass's probe worked
+MIRRORS=""   # per pass: lines "<host>\t<1 when this pass's probe worked>\t<mirror dir>" (macOS's bash 3.2 has no declare -A)
 
 # Which agent runs in the pane: claude | codex | agy | none (a bare shell).
 provider_of() {
@@ -281,7 +281,7 @@ while true; do
     named=sub(/^[A-Za-z0-9][A-Za-z0-9_-]*=/,"",x); print (named ? "side" : "own"), x }')
   wt0=$(sort -s -k1,1 <<<"$paths" | awk '{print $2; exit}')
   status=$("$ORCH_PYTHON" "$HERE/tasks.py" --repo "${wt0:-.}" status 2>/dev/null) || status='{"worktrees":[]}'
-  MIRROR_OF=() MIRROR_OK=()
+  MIRRORS=""
   while read -r mode dir id win blk desc; do
     case "$mode" in wf|task) ;; *) continue ;; esac
     dir=${dir//\\//}; dir=${dir%/}; side=""
@@ -296,13 +296,16 @@ while true; do
     if [ -n "$host" ] && [ "$host" != local ]; then
       RSRV=$("$ORCH_PYTHON" "$HERE/config.py" server "$host")
       RS=$("$ORCH_PYTHON" "$HERE/config.py" session "$host")
-      if [ -z "${MIRROR_OF[$host]+x}" ]; then
+      known=$(awk -F'\t' -v h="$host" '$1==h { print; exit }' <<<"$MIRRORS")
+      if [ -z "$known" ]; then
         rc=0; m=$("$HERE/remote.sh" snapshot "$host" --max-age "${TABS_REMOTE_MAX_AGE:-30}" --tag tabs) || rc=$?
-        MIRROR_OF[$host]=$m; MIRROR_OK[$host]=$([ $rc = 0 ] && echo 1 || echo 0)
+        known="$host"$'\t'"$([ $rc = 0 ] && echo 1 || echo 0)"$'\t'"$m"
+        MIRRORS+="$known"$'\n'
       fi
-      [ "${MIRROR_OK[$host]}" = 1 ] || reach=" unreachable"
-      rdir="${MIRROR_OF[$host]:-$LAST/none}/tree/$wt"
-      meta="${MIRROR_OF[$host]:-$LAST/none}/meta.json"
+      IFS=$'\t' read -r _ ok m <<<"$known"
+      [ "$ok" = 1 ] || reach=" unreachable"
+      rdir="${m:-$LAST/none}/tree/$wt"
+      meta="${m:-$LAST/none}/meta.json"
       RBRANCH=$(jq -r --arg n "$wt" '.worktrees[$n].branch // ""' "$meta" 2>/dev/null)
       facts="$LAST/$wt.facts.json"
       jq -c --arg n "$wt" '.worktrees[$n] // {} | {head: (.head // ""), on_ref: (.on_ref // [])}' "$meta" > "$facts" 2>/dev/null ||
@@ -310,7 +313,8 @@ while true; do
     fi
     [ -z "$REQUIRE_WORKFLOW" ] || check_workflow "$rdir" "$id"
     if [ "$mode" = wf ]; then
-      IFS=$'\x1f' read -r stage prog sf <<<"$(wf_stage "$rdir" "$id" "$wt")"
+      got=$(wf_stage "$rdir" "$id" "$wt")   # on its own line: bash 3.2 would run it with the IFS below
+      IFS=$'\x1f' read -r stage prog sf <<<"$got"
       check_copies "$rdir" "$id"
     else
       stage=task
