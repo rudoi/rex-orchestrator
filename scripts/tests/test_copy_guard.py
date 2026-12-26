@@ -117,6 +117,12 @@ def test_through_the_path(home):
     assert p.returncode == 0 and p.stdout.splitlines()[0].startswith("hello") and p.stdout.count("src/a.txt") == 2, p.stderr
     assert sh("cp src/a.txt out/b", COPY_GUARD_MAX_GB="0.000000001").returncode == 3
     assert sh("cp missing out").returncode not in (0, 3)
+    if shutil.which("rsync"):   # macOS's rsync starts a second one, whose "." is not a source
+        (home / "work" / "big").write_bytes(b"x" * 5000)
+        p = sh("rsync -a src/ out/r/ && cat out/r/a.txt", COPY_GUARD_MAX_GB="0.000001")
+        assert p.returncode == 0 and p.stdout == "hello", p.stderr
+        for command in ("rsync -a ./ out/all/", "rsync --server -a . out/all/ < /dev/null"):
+            assert sh(command, COPY_GUARD_MAX_GB="0.000001").returncode == 3, command
 
 
 @pytest.mark.skipif(not shutil.which("sandbox-exec"), reason="macOS only")
