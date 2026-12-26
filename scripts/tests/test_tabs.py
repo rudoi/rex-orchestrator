@@ -384,3 +384,25 @@ def test_unreachable_host_keeps_the_last_mirror(remote):
     lines = run(remote)
     assert len(lines) == 1 and "unreachable" in lines[0], lines
     assert "stop=host_request" in lines[0]
+
+
+def test_each_row_reads_its_own_machine(remote):
+    """macOS's bash 3.2 has no arrays with names as keys."""
+    rows = [("wt2", 22, "box", "plan"), ("wt3", 23, "lab", "review"), ("wt4", 24, "pc-1", "complete"), ("wt5", 25, "box", "implementing")]
+    cfg = remote["tmp"] / "config.json"
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    data["worktrees"] = [{"path": f"D:/far/{wt}", "host": host} for wt, _, host, _ in rows]
+    data["hosts"] = {h: {"server": f"{h}.example", "worker_session": "far"} for h in ("box", "lab", "pc-1")}
+    cfg.write_text(json.dumps(data), encoding="utf-8")
+    meta = json.loads((remote["state"] / "remote" / "box" / "meta.json").read_text(encoding="utf-8"))
+    for wt, task, host, stage in rows:
+        mirror = remote["state"] / "remote" / host
+        plan = mirror / "tree" / wt / "plans" / f"{task}-Remote"
+        plan.mkdir(parents=True, exist_ok=True)
+        (plan / "WORKFLOW_STATE.json").write_text(json.dumps({"work_number": str(task), "stage": stage}), encoding="utf-8")
+        (mirror / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    (remote["state"] / "assign.txt").write_text(
+        "".join(f"wf D:/far/{wt} {task} window-{wt} pane-{wt} work\n" for wt, task, _, _ in rows), encoding="utf-8")
+    remote["env"]["TABS_REMOTE_MAX_AGE"] = "600"
+    lines = run(remote)
+    assert [re.search(r"^CHANGE (\S+) .* stage=(\S+)", x).groups() for x in lines] == [(wt, stage) for wt, _, _, stage in rows], lines

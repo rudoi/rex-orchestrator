@@ -280,7 +280,7 @@ def test_finished_tasks_free_their_tabs(env):
         assert p.returncode == code, p.stdout + p.stderr
         return p.stdout
 
-    poll = lambda: call("tabs.sh", env.session, str(env.state / "assign.txt"), TABS_ONCE="1").splitlines()
+    poll = lambda: call("tabs.sh", env.session, str(env.state / "assign.txt"), TABS_ONCE="1", TABS_GRACE="0").splitlines()   # a missing file counts at once
     label = lambda t: next(w["label"] for w in env.windows() if w["window_id"] == t[0])
     assign, last = env.state / "assign.txt", env.state / ".tabs_last"
     plans = {}
