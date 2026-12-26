@@ -118,6 +118,24 @@ Known limits on Windows:
 
 Plain prompts work with any project. For staged dispatch, add a worker workflow to your project and implement the [STOP.json protocol](docs/worker-stops.md).
 
+## Restarting Rex
+
+After a server restart Rex resumes Claude Code by itself, but only with the options and environment variables its rules list. By default it does not resume a coordinator that `orch.sh` started, because of `--append-system-prompt-file`, and it resumes workers without the copy guard. Add this to Rex's config file, `~/.config/rex/init.lua` on macOS and Linux:
+
+```lua
+rex.set("resume.trust.claude.flags.--append-system-prompt-file", { "keep", values = 1 })
+for _, name in ipairs({ "PATH", "ORCH_REPO", "ORCH_STATE", "ORCH_CONFIG", "COPY_GUARD_MAX_GB", "CLAUDE_CODE_SHELL_PREFIX" }) do
+  rex.set("resume.trust.claude.env." .. name, "keep")
+end
+```
+
+Run `rex config check`, then `rex config reload`. A mistake in these lines turns the whole `claude` rule off, and the check says so. This needs a Rex server whose rules can keep variables. It was tested with 1.1.0-preview.4 on macOS.
+
+- The rule is for every Claude Code in Rex. A resumed one keeps the `PATH` it was started with.
+- Rex saves the variables when Claude Code starts, resumes or runs `/clear`. One that is already running gets them saved the next time it does.
+- `rex block call -b BLOCK program_resume_records` shows what a restart would run in a pane.
+- Codex and Antigravity do not tell Rex which conversation they are in, so their panes come back as a shell. So do the Board and Watch panes: run `orch.sh panes` in the coordinator's pane. The briefing does that too.
+
 ## Free a tab
 
 When a task is merged or closed, run `scripts/dispatch.sh --free NAME`. It marks the worktree or side tab free in `STATE.md`, removes its line from `assign.txt`, and sets the tab's title to `NAME 💤`. It refuses while the worker is working (`--force` skips that check), and running it again does no harm. If you delete the line by hand, the Watch pane resets the title. A title that you gave the tab yourself stays.
