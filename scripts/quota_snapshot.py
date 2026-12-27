@@ -104,7 +104,8 @@ def clock(s):
 
 def parse_claude(c):
     # Text can follow both the heading ("· Up to 2x") and the reset time ("· day 4 of 7").
-    m = re.search(r"Current week \(all models\)[^\n]*\n.*?(\d+)% used\s*\n\s*Resets (\w{3} \d{1,2}) at ([\d:]+\s*[ap]m)", c, re.I)
+    # A reset in the next calendar year is shown with it: "Resets Jan 2, 2027 at 7am".
+    m = re.search(r"Current week \(all models\)[^\n]*\n.*?(\d+)% used\s*\n\s*Resets (\w{3} \d{1,2})(?:, \d{4})? at ([\d:]+\s*[ap]m)", c, re.I)
     if not m:
         raise RuntimeError("could not parse claude /usage")
     h, mi = clock(m.group(3))
@@ -112,7 +113,7 @@ def parse_claude(c):
 
 
 def read_claude(sess):
-    c = temp_tab(sess, ["claude"], r"for shortcuts|❯ Try|❯ \s*$", "/usage", r"Current week \(all models\)[\s\S]*Resets")
+    c = temp_tab(sess, ["claude"], r"for shortcuts|❯\s+Try|❯\s*$", "/usage", r"Current week \(all models\)[\s\S]*Resets")
     return parse_claude(c)
 
 
