@@ -64,6 +64,14 @@ def test_claude_usage_with_and_without_a_promotion(heading, after):
         quota_snapshot.parse_claude("Current week (all models)\nloading")
 
 
+def test_claude_usage_with_a_reset_in_the_next_year():
+    import quota_snapshot
+    shown = ("  Current week (all models) · 2x\n  ███┃██    28% used\n"
+             "  Resets Jan 2, 2027 at 7am (America/Los_Angeles) · day 2 of 7\n")
+    got = quota_snapshot.parse_claude(shown)
+    assert got["claude"] == 28 and "-01-02T07:00" in got["claude_reset"]
+
+
 def test_stale_quota_is_marked_and_routing_uses_the_shared_reading(tmp_path):
     import os
     from datetime import datetime, timedelta, timezone
