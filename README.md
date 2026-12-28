@@ -47,7 +47,7 @@ cp "$KIT/rex-orchestrator.example.json" .rex-orchestrator.json
 | `routing_policy` | Path to your policy JSON. The [bundled policy](policy.json) is the default. |
 | `integration_ref` | Locally verified target ref for completed workflows and merge reports. Defaults to `refs/remotes/origin/main`. |
 | `quota_scratch_dir` | Working directory for optional quota probes. Defaults to the kit checkout. |
-| `quota_ledgers` | Ledger files of other orchestrators on the same provider accounts. The board and reports show the newest reading of each quota pool across them. |
+| `quota_ledgers` | Ledger files of other orchestrators on the same provider accounts. The Usage pane and reports show the newest reading of each quota pool across them. |
 | `operator_names` | Names that mean `user` in a worker's `needs` field and in a `## Needs <name>` heading, such as `["sam"]`. |
 | `coordinator_args`, `worker_args` | Extra CLI arguments per driver, such as `{"claude":["--model","opus"]}`, for `orch.sh` and `launch.sh`. |
 | `trust_workers` | `true` lets `launch.sh` accept folder and repository hook trust prompts. By default it stops and leaves them to you. |
@@ -106,7 +106,7 @@ Known limits on Windows:
 - `launch.sh`, `restart_self.sh`, and the Watch pane have not been tried in real Rex panes on Windows.
 - Rex starts pane commands natively, so run `restart_self.sh` through Git Bash: `rex split ... -- "C:/Program Files/Git/bin/bash.exe" scripts/restart_self.sh ...`.
 - Codex installed through npm runs as `node.exe`, so Rex reports `node` for its pane. `tabs.sh` and `survey.sh` then cannot tell that the pane runs Codex: the ledger keeps the previous provider, and the Codex pane checks are skipped. A Codex install that runs as `codex.exe` is recognized. Claude Code (`claude.exe`) and Antigravity (`agy.exe`) are recognized.
-- `quota_snapshot.py` reads Antigravity through its CLI on Windows. Its Claude and Codex readers drive temporary Rex tabs and have not been tested on Windows.
+- `quota_snapshot.py` reads Antigravity through its CLI on Windows. Its Claude and Codex readers have not been tested on Windows.
 - `focuser.ps1` uses `SetForegroundWindow`. Windows can refuse it while another app holds the foreground, and the window then flashes in the taskbar instead.
 
 ## Quick start
@@ -134,7 +134,7 @@ Run `rex config check`, then `rex config reload`. A mistake in these lines turns
 - The rule is for every Claude Code in Rex. A resumed one keeps the `PATH` it was started with.
 - Rex saves the variables when Claude Code starts, resumes or runs `/clear`. One that is already running gets them saved the next time it does.
 - `rex block call -b BLOCK program_resume_records` shows what a restart would run in a pane.
-- Codex and Antigravity do not tell Rex which conversation they are in, so their panes come back as a shell. So do the Board and Watch panes: run `orch.sh panes` in the coordinator's pane. The briefing does that too.
+- Codex and Antigravity do not tell Rex which conversation they are in, so their panes come back as a shell. So do the Board, Usage and Watch panes: run `orch.sh panes` in the coordinator's pane. The briefing does that too.
 
 ## Free a tab
 
@@ -144,7 +144,7 @@ A finished task that keeps its tab for 10 minutes gets one reminder in the coord
 
 ## Board
 
-The right pane shows assignments, stages, providers, holds, screen reservations, and quota snapshots. **Needs you** includes operator requests recorded in state and current worker stops addressed to the user. View a one-shot board with `scripts/board.sh --once` from the project, or put a new board beside the current Rex pane with `scripts/orch.sh board`. It replaces the board in the same Rex window and leaves other windows alone. See [narrow and wide examples](docs/board.md) rendered from fake data.
+The top right pane shows assignments, stages, providers, holds, screen reservations, and the queue. The Usage pane below it shows how much of each provider's quota is used. **Needs you** includes operator requests recorded in state and current worker stops addressed to the user. View a one-shot board with `scripts/board.sh --once` from the project, or put a new board beside the current Rex pane with `scripts/orch.sh board`. It replaces the board in the same Rex window and leaves other windows alone. See [narrow and wide examples](docs/board.md) rendered from fake data.
 
 See the [routing playbook](playbooks/routing.md) and [ledger schema](docs/ledger.md) for model selection, usage snapshots, and quality tracking.
 

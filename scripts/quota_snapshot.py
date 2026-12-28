@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 """Read the configured CLI providers and append a quota snapshot to the ledger.
 
-  quota_snapshot.py [--agy-only] [--dry-run]
+  quota_snapshot.py [--only NAME,NAME] [--dry-run]
 
 agy:    `agy usage` (plain text: weekly + five-hour remaining, UTC resets).
-claude: a temporary Rex tab in the orchestrator session runs `claude` in the configured
-        quota scratch directory (defaults to the kit directory), sends /usage,
-        reads "Current week (all models)", then exits. The tab closes itself.
-codex:  same with `codex -s read-only -a never` and /status. An update prompt
-        is skipped (down, enter), per RULES.md.
+claude: `claude -p /usage`, which prints the usage screen as text and calls no model.
+codex:  `codex app-server`, which answers with the rate limits as JSON.
 
-The readers expect weekly limits. The agy reader also supports a
-five-hour window. Quota fields use configured provider aliases.
+--only takes provider names from the config. usage.py runs this once an hour. The readers expect
+weekly limits; codex and agy can also report a five-hour window. Quota fields use configured provider
+aliases.
 
 A provider that can't be read keeps its values from the previous snapshot, so
-the board never loses a row.
+the usage pane never loses a row.
 """
 import json
 import config
@@ -23,67 +21,17 @@ import os
 import re
 import subprocess
 import sys
-import time
+import threading
 from datetime import datetime, timedelta, timezone
 
 
 LOCAL = datetime.now().astimezone().tzinfo
 
 
-def sh(*args, timeout=30, cwd=None):
-    r = subprocess.run(portable.command(args), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd)
+def sh(*args, timeout=30, cwd=None, env=None):
+    r = subprocess.run(portable.command(args), stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=timeout, cwd=cwd, env=env)
     return r.stdout
-
-
-def orch_session():
-    d = json.loads(sh("rex", "ls", "--json"))
-    for s in d["sessions"]:
-        if s.get("label") == "orchestrator":
-            return s["session_id"]
-    raise RuntimeError("no Rex session labelled orchestrator")
-
-
-def capture(sess, blk):
-    return sh("rex", "capture", "-s", sess, "-b", blk, "--trim", "--unwrap")
-
-
-def wait_for(sess, blk, pattern, secs):
-    end = time.time() + secs
-    while time.time() < end:
-        c = capture(sess, blk)
-        if re.search(pattern, c):
-            return c
-        time.sleep(1)
-    return capture(sess, blk)
-
-
-def block_alive(sess, blk):
-    d = json.loads(sh("rex", "block", "ls", "-s", sess, "--json"))
-    return any(b["block_id"] == blk for b in d["blocks"])
-
-
-def temp_tab(sess, cmd, ready, query, done, keys_before_ready=None, quit_keys=("/exit",)):
-    blk = sh("rex", "run", "-s", sess, "--focus=false", "--interactive", "--", *cmd, cwd=config.load().resolve(config.load().data.get("quota_scratch_dir", config.KIT))).strip()
-    try:
-        c = wait_for(sess, blk, ready + "|Update available|trust this folder", 40)
-        if "trust this folder" in c:
-            raise RuntimeError("trust prompt: not ours to answer")
-        if "Update available" in c:
-            sh("rex", "send-key", "-s", sess, "-b", blk, "Down")
-            time.sleep(0.5)
-            sh("rex", "send-key", "-s", sess, "-b", blk, "Enter")
-            wait_for(sess, blk, ready, 30)
-        time.sleep(1)
-        sh("rex", "send", "--submit", "-s", sess, "-b", blk, query)
-        return wait_for(sess, blk, done, 20)
-    finally:
-        sh("rex", "send-key", "-s", sess, "-b", blk, "Escape")
-        time.sleep(1)
-        for k in quit_keys:
-            sh("rex", "send", "--submit", "-s", sess, "-b", blk, k)
-        time.sleep(4)
-        if block_alive(sess, blk):
-            print(f"warning: temp tab {blk} still open", file=sys.stderr)
 
 
 def next_local(month_day, hour, minute):
@@ -103,29 +51,63 @@ def clock(s):
 
 
 def parse_claude(c):
-    # Text can follow both the heading ("· Up to 2x") and the reset time ("· day 4 of 7").
-    # A reset in the next calendar year is shown with it: "Resets Jan 2, 2027 at 7am".
-    m = re.search(r"Current week \(all models\)[^\n]*\n.*?(\d+)% used\s*\n\s*Resets (\w{3} \d{1,2})(?:, \d{4})? at ([\d:]+\s*[ap]m)", c, re.I)
+    # "Current week (all models): 38% used · day 2 of 7 · resets Jan 2, 2027 at 7am (Zone)". The year is there
+    # only when it is not the current one, and other notes can stand between the parts.
+    m = re.search(r"Current week \(all models\)[^\n]*?(\d+)% used[^\n]*?resets (\w{3} \d{1,2})(?:, \d{4})? at ([\d:]+\s*[ap]m)", c, re.I)
     if not m:
         raise RuntimeError("could not parse claude /usage")
     h, mi = clock(m.group(3))
     return {"claude": int(m.group(1)), "claude_reset": next_local(m.group(2), h, mi).isoformat(timespec="minutes")}
 
 
-def read_claude(sess):
-    c = temp_tab(sess, ["claude"], r"for shortcuts|❯\s+Try|❯\s*$", "/usage", r"Current week \(all models\)[\s\S]*Resets")
-    return parse_claude(c)
+def read_claude():
+    settings = config.load()
+    # Without hooks and the pane's ID: Rex must not take this for a conversation to resume in the pane.
+    env = {k: v for k, v in os.environ.items() if k not in ("REX_BLOCK", "REX_SESSION")}
+    return parse_claude(sh("claude", "-p", "/usage", "--no-session-persistence", "--strict-mcp-config",
+                           "--settings", '{"disableAllHooks":true}', timeout=180, env=env,
+                           cwd=settings.resolve(settings.data.get("quota_scratch_dir", config.KIT))))
 
 
-def read_codex(sess):
-    c = temp_tab(sess, ["codex", "-s", "read-only", "-a", "never"], r"for shortcuts", "/status",
-                 r"Weekly limit:.*\n?.*resets", quit_keys=("/quit",))
-    m = re.search(r"Weekly limit:.*?(\d+)% left[\s\S]*?resets ([\d:]+\s*[AP]M) on (\d{1,2}) (\w{3})", c, re.I)
-    if not m:
-        raise RuntimeError("could not parse codex /status")
-    h, mi = clock(m.group(2))
-    reset = next_local(f"{m.group(4)} {m.group(3)}", h, mi)
-    return {"codex": 100 - int(m.group(1)), "codex_reset": reset.isoformat(timespec="minutes")}
+def parse_codex(limits):
+    """The weekly window and, on plans that have one, the five-hour window."""
+    q = {}
+    for window in (limits.get("primary"), limits.get("secondary")):
+        key = {10080: "codex", 300: "codex_5h"}.get((window or {}).get("windowDurationMins"))
+        if key:
+            q[key] = round(window["usedPercent"])
+            if window.get("resetsAt"):
+                q[f"{key}_reset"] = datetime.fromtimestamp(window["resetsAt"], LOCAL).isoformat(timespec="minutes")
+    if "codex" not in q:
+        raise RuntimeError("codex reported no weekly limit")
+    return q
+
+
+def read_codex():
+    p = subprocess.Popen(portable.command(["codex", "app-server"]), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace")
+    timer = threading.Timer(30, p.kill)
+    timer.start()
+
+    def send(**message):
+        p.stdin.write(json.dumps(message) + "\n")
+        p.stdin.flush()
+    try:
+        send(id=1, method="initialize", params={"clientInfo": {"name": "rex-orchestrator", "title": "Usage", "version": "1"}})
+        for line in p.stdout:
+            answer = json.loads(line)
+            if answer.get("id") == 1:
+                send(method="initialized")
+                send(id=2, method="account/rateLimits/read")
+            elif answer.get("id") == 2:
+                if "error" in answer:
+                    raise RuntimeError(f"codex: {answer['error'].get('message')}")
+                return parse_codex(answer["result"]["rateLimits"])
+        raise RuntimeError("codex app-server gave no answer")
+    finally:
+        timer.cancel()
+        p.kill()
+        p.wait()
 
 
 def read_agy():
@@ -166,13 +148,10 @@ def main():
     if "-h" in sys.argv or "--help" in sys.argv:
         print(__doc__)
         return 0
-    agy_only = "--agy-only" in sys.argv
+    only = sys.argv[sys.argv.index("--only") + 1].split(",") if "--only" in sys.argv else None
     providers = config.load().providers
-    available = {"agy": lambda: read_agy(),
-                 "claude": lambda: read_claude(orch_session()),
-                 "codex": lambda: read_codex(orch_session())}
-    readers = [(name, driver) for name, driver in providers.items()
-               if driver in available and (not agy_only or driver == "agy")]
+    available = {"agy": lambda: read_agy(), "claude": lambda: read_claude(), "codex": lambda: read_codex()}
+    readers = [(name, driver) for name, driver in providers.items() if driver in available and (not only or name in only)]
     if not readers:
         return 0
     q, failed = last_quota(), []
@@ -188,6 +167,8 @@ def main():
             # when this provider was actually read: a failed read keeps the old values AND the old _read,
             # so route.py can tell a carried-forward number from a fresh one
             q[f"{name}_read"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except subprocess.TimeoutExpired as e:
+            failed.append(f"{name}: no answer in {e.timeout:.0f} s")
         except Exception as e:  # keep the previous values for this provider
             failed.append(f"{name}: {e}")
     stale = [n for n, _ in readers if n not in q]
@@ -206,4 +187,6 @@ def main():
 if __name__ == "__main__":
     import portable
     portable.utf8_stdio()
+    if hasattr(os, "nice"):  # claude goes through all local sessions first: leave the computer to the workers
+        os.nice(10)
     sys.exit(main())

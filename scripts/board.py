@@ -3,14 +3,14 @@
 
 Width-responsive. It re-measures the pane on every redraw:
   narrow (< 48 cols, designed for 32): one line per assignment, two-letter
-          providers, needs wrapped to two lines each, compact quota.
-  wide   (>= 48 cols): full tab titles, provider names, longer needs, quota with
-          the five-hour reset.
+          providers, needs wrapped to two lines each.
+  wide   (>= 48 cols): full tab titles, provider names, longer needs.
+The queue comes last: when the pane is too short, only the queue is cut. Usage has
+its own pane (usage.py).
 
 Reads: assign.txt, .tabs_last/<wt> (live tab title), <wt>.ledger
 ("<id> <stage> <provider>") and <wt>.stop (the worker's STOP.json as stop.py read it)
-written by tabs.sh, STATE.md's "Needs you" and "Holds" sections, and the latest
-quota snapshot in ledger.jsonl. Read-only.
+written by tabs.sh, and STATE.md's "Needs you", "Holds" and "Queue" sections. Read-only.
 
 A flagged row with a stop gets a second line: "↳ kind → who: summary" (yellow when
 user, cyan when the orchestrator; "*" = a plan gate shown as the orchestrator's
@@ -30,7 +30,6 @@ import time
 import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import ledger  # noqa: E402  (load, ts, now, WEEK)
 import json  # noqa: E402
 
 B, D, Y, R, G, C, N = "\033[1m", "\033[2m", "\033[33m", "\033[31m", "\033[32m", "\033[36m", "\033[0m"
@@ -213,29 +212,6 @@ def stop_text(st):
     return None
 
 
-def quota_rows():
-    q = ledger.latest_quota()
-    if not q:
-        return None, []
-    rows, now = [], ledger.now()
-    for p in ledger.quota_pools(q):
-        if p not in q:
-            continue
-        r = dict(p=p, used=q[p], mark="", pace=None, left="", h5=None, h5left="", age=ledger.quota_age(q, p))
-        if q.get(f"{p}_reset"):
-            left = ledger.ts(q[f"{p}_reset"]) - now
-            r["pace"] = round(q[p] - max(0.0, min(1.0, 1 - left / ledger.WEEK)) * 100) + 0
-            r["mark"] = "▲" if r["pace"] > 5 else "▼" if r["pace"] < -5 else "="
-            r["left"] = f"{left.days}d{left.seconds // 3600}h" if left.days else f"{left.seconds // 3600}h"
-        if f"{p}_5h" in q:
-            r["h5"] = q[f"{p}_5h"]
-            if q.get(f"{p}_5h_reset"):
-                l5 = ledger.ts(q[f"{p}_5h_reset"]) - now
-                r["h5left"] = f"{l5.seconds // 3600}h{(l5.seconds // 60) % 60:02d}" if l5.total_seconds() > 0 else "reset"
-        rows.append(r)
-    return ledger.ts(q["ts"]).astimezone(), rows
-
-
 def rule(label, w, color=B):
     tail = max(0, w - width(label) - 3)
     return f"{D}─{N} {color}{label}{N} {D}{'─' * tail}{N}"
@@ -287,6 +263,26 @@ def hosts_lines(state, w, sec):
     return out
 
 
+def queued(state):
+    return [x for x in section(state, "Queue") if x.lstrip().startswith(("-", "*"))]
+
+
+def fit(lines, room, redraw, queue):
+    """The board in at most `room` lines. redraw(level) gives it more compact. If that is not enough, cut the
+    queue, which comes last and then has one line per item. Keep the headings apart while five items still show."""
+    if len(lines) <= room:
+        return lines
+    levels = {}
+    for level in (1, 2, 3):
+        levels[level] = redraw(level)
+        if len(levels[level]) <= room:
+            return levels[level]
+    hidden = lambda level: len(levels[level]) - (room - 1)  # noqa: E731
+    level = 2 if queue - hidden(2) >= 5 else 3
+    more = f"+{hidden(level)} more in the queue" if hidden(level) <= queue else f"… {hidden(level)} more lines: make the pane taller"
+    return levels[level][:room - 1] + [f"   {D}{more}{N}"]
+
+
 def draw(state, w, compact=0):
     narrow = w < 48
     out = []
@@ -299,13 +295,12 @@ def draw(state, w, compact=0):
             return [""] + r_
         return [""] + r_ + [""]
     poll = f"{G}●{N}" if running("scripts/tabs.sh", state) else f"{R}○{N}"
-    quota_on = f"{G}●{N}" if running("scripts/quota_loop.sh") else f"{D}○{N}"
     clock = time.strftime("%H:%M")
     if narrow:
-        out.append(f"{B}ORCH{N} {D}{clock}{N}  {poll}{D}poll{N} {quota_on}{D}quota{N}")
+        out.append(f"{B}ORCH{N} {D}{clock}{N}  {poll}{D}poll{N}")
     else:
         out.append(f"{B}ORCHESTRATOR{N}  {D}{time.strftime('%a %H:%M:%S')}  {os.path.basename(state)}{N}"
-                   f"   {poll} {D}poller{N}  {quota_on} {D}quota loop{N}")
+                   f"   {poll} {D}poller{N}")
 
     watch = inbox.health(state)
     if watcher.coordinator(state) and (not watch or watch["age"] > inbox.STALE_SECS):
@@ -385,7 +380,7 @@ def draw(state, w, compact=0):
         for h in holds:
             out.append(f" • {clip(h, w - 3)}")
 
-    queue = [x for x in section(state, "Queue") if x.lstrip().startswith(("-", "*"))]
+    queue = queued(state)
     out += sec(f"QUEUE {len(queue)}" if queue else "QUEUE", w)
     if not queue:
         out.append(f" {D}empty{N}")
@@ -393,34 +388,6 @@ def draw(state, w, compact=0):
         lines = wrap(plain(q), w - 3, 1 if compact else (2 if narrow else 3))
         out.append(f" {D}•{N} {lines[0]}")
         out += [f"   {x}" for x in lines[1:]]
-    asof, qrows = quota_rows()
-    if compact >= 2 and qrows:  # one line: "quota  cl 22% =+5 · cx 30% ▲+9 · ag 28% ▲+14"
-        parts = []
-        for r in qrows:
-            mc = R if r["mark"] == "▲" else C if r["mark"] == "▼" else ""
-            pace = f" {mc}{r['mark']}{r['pace']:+d}{N}" if r["pace"] is not None else ""
-            parts.append(f"{PROV.get(r['p'], r['p'])} {r['used']}%{pace}" + (f" {R}{r['age']}h old{N}" if r["age"] is not None else ""))
-        if compact == 2:
-            out.append("")
-        out.append(f" {B}QUOTA{N} " + f" {D}·{N} ".join(parts))
-        return out
-    out += sec("QUOTA" + (f" {asof:%H:%M}" if asof else ""), w)
-    if not qrows:
-        out.append(f" {D}no snapshot{N}")
-    for r in qrows:
-        mc = R if r["mark"] == "▲" else C if r["mark"] == "▼" else ""
-        pace = f"{r['mark']}{r['pace']:+d}" if r["pace"] is not None else ""
-        pace = f"{mc}{pace:<4}{N}" if mc else f"{pace:<4}"
-        name = PROV.get(r["p"], r["p"]) if narrow else r["p"]
-        line = f" {name:<{3 if narrow else 7}}{r['used']:>3}% {pace} {D}↻{r['left']}{N}"
-        if r["h5"] is not None:
-            line += f" {D}5h{N}{r['h5']}%"
-            if not narrow and r["h5left"]:
-                line += f" {D}↻{r['h5left']}{N}"
-        out.append(line)
-        if r["age"] is not None:
-            out.append(f"   {R}↳ last read {r['age']}h ago: reader failing or loop stopped{N}")
-
     return out
 
 
@@ -435,7 +402,6 @@ def main():
         fixed = int(a[a.index("--width") + 1])
     pos = [x for i, x in enumerate(a) if not x.startswith("--") and (i == 0 or a[i - 1] != "--width")]
     state = pos[0] if pos else str(config.load().state_dir)
-    ledger.LEDGER = os.path.join(state, "ledger.jsonl")
     watched = time.time()  # when the watcher was last seen running, or last reopened
     while True:
         if not once:
@@ -457,18 +423,11 @@ def main():
             return
         # Never print more rows than the pane holds: overflow scrolls, and each
         # redraw then stacks in scrollback (the "repeating board" bug).
-        if not fixed and len(lines) > ts.lines - 1:
-            for level in (1, 2, 3):  # too tall: one line per item, then drop spacer lines
-                try:
-                    lines = draw(state, w, compact=level)
-                except Exception as e:
-                    lines = [f"{R}board error:{N} {clip(str(e), w - 13)}"]
-                    break
-                if len(lines) <= ts.lines - 1:
-                    break
-        if not fixed and len(lines) > ts.lines - 1:
-            hidden = len(lines) - (ts.lines - 2)
-            lines = lines[: ts.lines - 2] + [f"{D}… {hidden} more lines below: make the pane taller{N}"]
+        if not fixed:
+            try:
+                lines = fit(lines, ts.lines - 1, lambda level: draw(state, w, compact=level), len(queued(state)))
+            except Exception as e:
+                lines = [f"{R}board error:{N} {clip(str(e), w - 13)}"]
         sys.stdout.write("\033[H\033[2J\033[3J" + "\n".join(lines))
         sys.stdout.flush()
         time.sleep(15)

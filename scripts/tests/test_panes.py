@@ -3,6 +3,7 @@ session's IDs, and closes it. A small program stands in for the agents, so no mo
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +62,10 @@ class Env:
         (self.state / "config.json").write_text(json.dumps({
             "repo": str(self.repo), "worker_session": self.session, "task_backend": [str(self.adapter)]}), encoding="utf-8")
         (self.state / "assign.txt").write_text("", encoding="utf-8")
+        # Fresh readings, so that the usage pane does not ask the real providers.
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        self.quota = {"ev": "quota", "ts": now, **{k: v for p in ("claude", "codex", "agy") for k, v in ((p, 7), (f"{p}_read", now))}}
+        (self.state / "ledger.jsonl").write_text(json.dumps(self.quota) + "\n", encoding="utf-8")
         self.env = {**{k: v for k, v in os.environ.items() if k != "ORCH_CONFIG"},
                     "ORCH_REPO": str(self.repo), "ORCH_STATE": str(self.state), "REX_BLOCK": self.pane}
 
@@ -120,33 +125,39 @@ def env(tmp_path):
 
 
 def test_panes_open_once_and_the_board_is_replaced_only_in_its_window(env):
-    assert env.orch("panes") == ["opened Board", "opened Watch"]
+    assert env.orch("panes") == ["opened Board", "opened Watch", "opened Usage"]
     assert env.until(lambda: inbox.health(env.state)), env.screen(env.panes("Watch")[0])
+    assert env.until(lambda: re.search(r"claude +7%", env.screen(env.panes("Usage")[0]))), env.screen(env.panes("Usage")[0])
     assert env.orch("panes") == []
     other = json.loads(rex("window", "new", "other", "-s", env.session, "--json"))["block_ids"][0]
     rex("split", "-s", env.session, "-b", other, "--label", "Board", "--focus=false", "--shell", "none", "--", "sleep", "60")
     before, theirs = env.panes("Board"), env.panes("Board", 1)
     env.orch("board")
-    assert len(env.panes("Board")) == 1 and env.panes("Board") != before
+    assert len(env.panes("Board")) == len(env.panes("Usage")) == 1 and env.panes("Board") != before
     assert env.panes("Board", 1) == theirs and len(theirs) == 1
 
 
-def test_board_and_watch_stay_in_one_column(env):
+def test_side_panes_keep_their_places_in_one_column(env):
     env.orch("panes")
     assert env.until(lambda: inbox.health(env.state))
-    opened = env.rects()
-    assert opened["Board"] == [75, 0, 25, 75] and opened["Watch"] == [75, 75, 25, 25]
+    places = lambda: {k: v for k, v in env.rects().items() if k in ("Board", "Usage", "Watch")}  # noqa: E731
+    opened = places()
+    assert opened == {"Board": [75, 0, 25, 62], "Usage": [75, 62, 25, 13], "Watch": [75, 75, 25, 25]}
     env.orch("board")
-    assert env.rects()["Board"] == opened["Board"] and env.rects()["Watch"] == opened["Watch"]
-    rex("block", "close", env.panes("Board")[0])
-    env.orch("panes")
-    assert env.rects()["Board"] == opened["Board"] and env.rects()["Watch"] == opened["Watch"]
+    assert places() == opened
+    for label in ("Board", "Usage", "Watch"):
+        rex("block", "close", env.panes(label)[0])
+        if label == "Watch":
+            assert env.until(lambda: not inbox.health(env.state))
+        said = env.orch("panes")
+        assert f"opened {label}" in said and "opened Usage" in said and len(said) == (1 if label == "Usage" else 2), said
+        assert places() == opened, label
 
 
 def test_a_board_restored_as_a_shell_gets_its_command_back(env):
     rex("split", "-s", env.session, "-b", env.pane, "--label", "Board", "--focus=false", "--shell", "none", "--", "zsh", "-f")
     board = env.panes("Board")[0]
-    assert env.orch("panes") == ["restarted Board", "opened Watch"]
+    assert env.orch("panes") == ["restarted Board", "opened Watch", "opened Usage"]
     assert env.until(lambda: "NEEDS YOU" in env.screen(board)), env.screen(board)
     assert env.panes("Board") == [board]
 
@@ -397,7 +408,7 @@ def test_up_restarts_an_ended_agent_and_then_changes_nothing(env):
     first, second = up(env), up(env)   # at the same time
     out = sorted([done(first), done(second)], key=len)
     assert out[0] == ["Orchestrator window ready."], out
-    assert out[1] == ["opened Board", "opened Watch", "started claude", "Orchestrator window ready."], out
+    assert out[1] == ["opened Board", "opened Watch", "opened Usage", "started claude", "Orchestrator window ready."], out
     assert env.until(lambda: inbox.health(env.state)) and "Try something" in env.screen()
     before = env.windows()
     env.type("half a dra")
@@ -427,6 +438,6 @@ def test_up_replaces_the_watcher_of_a_closed_tab(env):
             rex("api", "call", "session.detach_block", json.dumps({"session_id": env.session, "block_id": block["block_id"]}))
     assert len(env.windows()) == 1 and not inbox.ended(pid)
     out = done(up(env))
-    assert out[:3] == ["opened Board", "stopped the watcher of a closed tab", "opened Watch"], out
+    assert out[:4] == ["opened Board", "stopped the watcher of a closed tab", "opened Watch", "opened Usage"], out
     assert len(env.windows()) == 2 and len(env.panes("Watch", 1)) == len(env.panes("Board", 1)) == 1
     assert env.until(lambda: (inbox.health(env.state) or {}).get("pid") not in (None, pid)) and inbox.ended(pid)

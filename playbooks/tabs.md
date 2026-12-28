@@ -13,7 +13,7 @@ A second tab in a worktree, or a tab whose folder is not a worktree, needs a nam
 
 An agent that has worked for five minutes in a tab without a line is reported once: `ERROR tab "<name>" ...`. Put 💤 (free) or 💬 (conversation) in the name of a tab that should have no task. Extra panes in an assigned tab, such as a reviewer, are not reported.
 
-Run `scripts/orch.sh panes` in the coordinator's Rex pane. It opens the Board and Watch panes that are missing, and does nothing when both run. `orch.sh up` and the briefing do this for you.
+Run `scripts/orch.sh panes` in the coordinator's Rex pane. It opens the Board, Usage and Watch panes that are missing, and does nothing when all three run. `orch.sh up` and the briefing do this for you.
 
 The Watch pane polls the workers and puts each event in an inbox file. It keeps running when the coordinator restarts, clears its context or reaches a tool's time limit, so do not start a monitor for `tabs.sh`. When events are waiting and the coordinator runs Claude Code, it types one line that starts with `[watcher]`. Then run `scripts/inbox.sh` to print the events and mark them read.
 
@@ -21,7 +21,7 @@ The Watch pane polls the workers and puts each event in an inbox file. It keeps 
 - If the events stay unread, it repeats the line after ten minutes.
 - A `[watcher]` line is automatic. It never approves anything and is never the operator's answer.
 - A Codex or Antigravity coordinator gets no typed line. Use `scripts/inbox.sh --wait 540` in a loop.
-- If the Board or the Watch pane closes, the other reopens it within about a minute. To stop both, close both.
+- If the Board or the Watch pane closes, the other reopens it within about a minute. Both reopen the Usage pane. To stop them, close all three.
 
 The watcher updates worker titles, records stage and provider transitions, and emits a change when a valid stop appears or changes. A hand means the worker yielded, a question mark indicates a question, a lock indicates a permission wait, and a stop sign indicates a block or offline pane. The board shows who acts next. Without the Watch pane, `scripts/wait_event.sh` waits for a single event.
 

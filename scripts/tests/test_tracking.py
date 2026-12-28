@@ -8,16 +8,16 @@ import sys
 SCRIPTS = Path(__file__).resolve().parents[1]
 
 
-def test_board_can_read_quota_from_explicit_state_directory(tmp_path):
+def test_board_and_usage_read_an_explicit_state_directory(tmp_path):
     (tmp_path / "STATE.md").write_text("## Queue\n\n- Check parser\n", encoding="utf-8")
     (tmp_path / "ledger.jsonl").write_text(json.dumps({
         "ev": "quota", "ts": "2000-02-01T10:00:00Z", "builder": 35,
     }) + "\n", encoding="utf-8")
     for width in (32, 80):
-        result = subprocess.run([sys.executable, str(SCRIPTS / "board.py"), str(tmp_path),
-                                 "--once", "--width", str(width)], check=True, capture_output=True, text=True, encoding="utf-8")
-        assert "builder" in result.stdout and "35%" in result.stdout
-        assert "Check parser" in result.stdout
+        show = lambda script: subprocess.run([sys.executable, str(SCRIPTS / script), str(tmp_path), "--once", "--width", str(width)],  # noqa: E731
+                                             check=True, capture_output=True, text=True, encoding="utf-8").stdout
+        assert "builder" in show("usage.py") and "35%" in show("usage.py")
+        assert "Check parser" in show("board.py") and "35%" not in show("board.py")
 
 
 def test_token_report_uses_rates_for_selected_model(tmp_path):
@@ -53,23 +53,65 @@ def test_quota_collector_writes_alias_and_secondary_pool(monkeypatch, capsys):
     assert "helper_secondary=35" in output and "helper_read=" in output
 
 
-@pytest.mark.parametrize("heading,after", [("", ""), (" · Up to 2x", " · day 4 of 7")])
-def test_claude_usage_with_and_without_a_promotion(heading, after):
+@pytest.mark.parametrize("notes,reset,expected", [("", "Dec 26 at 7am", "-12-26T07:00"), (" · day 2 of 7", "Jan 2, 2027 at 7:30am", "-01-02T07:30")])
+def test_claude_usage(notes, reset, expected):
     import quota_snapshot
-    shown = (f"  Current week (all models){heading}\n  ████┃███    94% used\n  Resets Dec 26 at 7am (America/Los_Angeles){after}\n\n"
-             "  Current week (Other)\n   ┃    0% used\n  Resets Dec 27 at 8am (America/Los_Angeles)\n")
+    shown = (f"You are using your subscription\n\nCurrent week (all models): 94% used{notes} · resets {reset} (America/Los_Angeles)\n"
+             "Current week (Other): 0% used · resets Dec 27 at 8am (America/Los_Angeles)\n")
     got = quota_snapshot.parse_claude(shown)
-    assert got["claude"] == 94 and "-12-26T07:00" in got["claude_reset"]
+    assert got["claude"] == 94 and expected in got["claude_reset"]
     with pytest.raises(RuntimeError):
-        quota_snapshot.parse_claude("Current week (all models)\nloading")
+        quota_snapshot.parse_claude(shown.replace("all models", "other"))
 
 
-def test_claude_usage_with_a_reset_in_the_next_year():
+def test_codex_usage_takes_each_window_by_its_length():
     import quota_snapshot
-    shown = ("  Current week (all models) · 2x\n  ███┃██    28% used\n"
-             "  Resets Jan 2, 2027 at 7am (America/Los_Angeles) · day 2 of 7\n")
-    got = quota_snapshot.parse_claude(shown)
-    assert got["claude"] == 28 and "-01-02T07:00" in got["claude_reset"]
+    week, short = {"usedPercent": 11.4, "windowDurationMins": 10080, "resetsAt": 1799021519}, {"usedPercent": 60, "windowDurationMins": 300}
+    got = quota_snapshot.parse_codex({"primary": short, "secondary": week})
+    assert got["codex"] == 11 and got["codex_5h"] == 60 and got["codex_reset"].startswith("2027-01-0")
+    assert "codex_5h" not in quota_snapshot.parse_codex({"primary": week, "secondary": None})
+    with pytest.raises(RuntimeError):
+        quota_snapshot.parse_codex({"primary": short, "secondary": None})
+
+
+def test_usage_is_read_when_no_orchestrator_has_a_fresh_reading(tmp_path, monkeypatch):
+    import time
+    from types import SimpleNamespace
+    import usage
+    now = time.time()
+    at = lambda age: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - age))  # noqa: E731
+    mine, other = tmp_path / "ledger.jsonl", tmp_path / "other.jsonl"
+    mine.write_text(json.dumps({"ev": "quota", "ts": at(9000), "a": 1, "a_read": at(9000), "b": 1, "b_read": at(9000)}) + "\n", encoding="utf-8")
+    other.write_text(json.dumps({"ev": "quota", "ts": at(60), "a": 2, "a_read": at(60)}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(usage.ledger, "LEDGER", str(mine))
+    monkeypatch.setattr(usage.config, "load", lambda *a: SimpleNamespace(quota_ledgers=[other]))
+    assert usage.due(["a", "b", "c"], {}, now) == ["b", "c"]
+    assert usage.due(["a", "b", "c"], {"b": now - 60, "c": now - 1000}, now) == ["c"]
+
+
+def test_usage_shows_a_failed_reading_and_an_ended_week(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import usage
+    mine = tmp_path / "ledger.jsonl"
+    mine.write_text(json.dumps({"ev": "quota", "ts": "2000-02-01T10:00:00Z", "a": 89, "a_reset": "2000-02-02T10:00:00Z"}) + "\n", encoding="utf-8")
+    monkeypatch.setattr(usage.ledger, "LEDGER", str(mine))
+    monkeypatch.setattr(usage.config, "load", lambda *a: SimpleNamespace(quota_ledgers=[]))
+    text = "\n".join(usage.draw(80, failed={"a": "could not parse", "b": "not installed"}))
+    assert "89%" in text and "↻reset" in text and "h ago: could not parse" in text and "b: not installed" in text
+    assert "▲" not in text and "▼" not in text
+
+
+@pytest.mark.parametrize("queue,room,shown,last", [(3, 40, 3, "item 2"), (30, 22, 12, "+18 more in the queue"), (30, 10, 3, "+27 more in the queue"),
+                                                   (2, 5, 0, "more lines: make the pane taller")])
+def test_a_short_board_cuts_only_the_queue(queue, room, shown, last):
+    import board
+
+    def redraw(level):
+        gap = [""] if level < 3 else []
+        return ["ORCHESTRATOR", *gap, "WORK", " a", *gap, "NEEDS YOU", " b", *gap, "QUEUE", *(f" item {i}" for i in range(queue))]
+    lines = board.fit(redraw(0), room, redraw, queue)
+    assert len(lines) <= room and last in lines[-1]
+    assert sum("item" in line for line in lines) == shown
 
 
 def test_stale_quota_is_marked_and_routing_uses_the_shared_reading(tmp_path):
@@ -89,13 +131,13 @@ def test_stale_quota_is_marked_and_routing_uses_the_shared_reading(tmp_path):
                                             text=True, encoding="utf-8", env=env).stdout
     pace = {line.split()[0]: line for line in run("ledger.py", "pace").splitlines()}
     assert "82%" in pace["claude"] and "STALE: read 28h ago" in pace["claude"] and "STALE" not in pace["codex"]
-    board = run("board.py", str(state), "--once", "--width", "80")
-    assert board.count("last read") == 1 and "last read 28h ago" in board
+    shown = run("usage.py", str(state), "--once", "--width", "80")
+    assert shown.count("last read") == 1 and "last read 28h ago" in shown
     routed = run("route.py", "1", "implementing", "--tags", "bug", "--desc", "x", "--no-tasks")
     assert "claude quota read 28h ago" in routed and "codex quota read" not in routed
 
 
-def test_board_reads_operator_headings_and_shared_quota(tmp_path):
+def test_board_reads_operator_headings_and_usage_the_shared_quota(tmp_path):
     import os
     state, other = tmp_path / "state", tmp_path / "other.jsonl"
     state.mkdir()
@@ -103,9 +145,9 @@ def test_board_reads_operator_headings_and_shared_quota(tmp_path):
     (state / "config.json").write_text(json.dumps({"operator_names": ["sam"], "quota_ledgers": ["../other.jsonl"]}), encoding="utf-8")
     other.write_text(json.dumps({"ev": "quota", "ts": "2000-02-01T10:00:00Z", "builder": 35}) + "\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "ORCH_CONFIG"}
-    out = subprocess.run([sys.executable, str(SCRIPTS / "board.py"), str(state), "--once", "--width", "80"], check=True,
-                         capture_output=True, text=True, encoding="utf-8", env={**env, "ORCH_STATE": str(state)}).stdout
-    assert "Pick a name" in out and "Check parser" in out and "35%" in out
+    show = lambda script: subprocess.run([sys.executable, str(SCRIPTS / script), str(state), "--once", "--width", "80"], check=True,  # noqa: E731
+                                         capture_output=True, text=True, encoding="utf-8", env={**env, "ORCH_STATE": str(state)}).stdout
+    assert "Pick a name" in show("board.py") and "Check parser" in show("board.py") and "35%" in show("usage.py")
 
 
 def test_claude_default_changes_only_the_model_line(tmp_path):

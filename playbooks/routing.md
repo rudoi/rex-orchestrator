@@ -31,7 +31,7 @@ A dispatch records the operator's actual choice. With `ROUTE_SHADOW` enabled, it
 
 ## Track quota and quality
 
-Record quota manually with `ledger.sh quota` or run `quota_snapshot.py` with your configured CLI sessions. The snapshot uses temporary Rex panes for Claude Code and Codex, and the Antigravity driver's usage command. The timer makes a full read every fourth hour and checks Antigravity on intervening hours when enabled. A failed read keeps its old timestamp, which lets routing identify stale data.
+Record quota manually with `ledger.sh quota` or run `quota_snapshot.py`. It asks each configured CLI for its usage, without a model call. The Usage pane does this once an hour and shows the result. A failed read keeps its old timestamp, which lets routing identify stale data.
 
 Log outcome, friction, and quality after verification. Review run counts, reopened stages, utilization, and the effort spent addressing review findings. `quality.py` groups staging counts by the model and effort that implemented each task. `codex_tokens.py` reads only session logs you pass, groups counts by model and task context, and can estimate cost from a file of configured rates. `daily_report.py` summarizes local Git changes, stage runs, trials, quota, quality, follow-ups, and open decisions. Use `--out` for a self-contained local report.
 
