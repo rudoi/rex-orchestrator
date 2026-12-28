@@ -65,7 +65,7 @@ def load(since=None, path=None):
     return out
 
 
-STALE_HOURS = 6  # quota_loop.sh reads every provider at least every 4 hours
+STALE_HOURS = 6  # usage.py reads every provider once an hour
 
 
 def quota_age(q, pool):

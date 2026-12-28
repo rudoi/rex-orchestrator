@@ -1,17 +1,19 @@
 # Board layouts
 
-Run `orch.sh up` from the project's main checkout. Rex opens an orchestrator window with a board beside the coordinator. The Watch pane below it polls the workers for live titles, stops, and stage updates. Set `providers` and `worker_session` in the project config first.
+Run `orch.sh up` from the project's main checkout. Rex opens an orchestrator window with a board beside the coordinator and, below it, a Usage and a Watch pane. The Watch pane polls the workers for live titles, stops, and stage updates. Set `providers` and `worker_session` in the project config first.
 
 The board runs in a terminal pane. Rex's file viewer shows plain text without color and does not follow changes to a file.
 
-The board shows worktree assignments, stages, progress and provider names, stop summaries, items that need your decision, reservations, holds, the queue, and quota. Weekly pace is expressed in percentage points relative to the elapsed week. When a pool has a shorter window, the wide layout also shows its reset countdown.
+The board shows worktree assignments, stages, progress and provider names, stop summaries, items that need your decision, reservations, holds, and the queue. When the pane is too short, the board first drops blank lines and then cuts the queue, and says how many items are left out.
 
-These terminal examples were rendered from fabricated assignments and quota values. Grab a one-shot view with `scripts/board.sh --once --width 32` or `--width 80`.
+The Usage pane shows how much of each provider's weekly quota is used. Pace is in percentage points relative to the elapsed week: ▲ is ahead of it, ▼ behind. When a pool has a shorter window, that follows, in the wide layout with its reset countdown. The pane reads each provider once an hour, without a model call. Orchestrators that list each other's ledger in `quota_ledgers` share the readings, so only one of them reads.
+
+These terminal examples were rendered from fabricated assignments and quota values. Grab a one-shot view with `scripts/board.sh --once --width 32` or `--width 80`. `scripts/usage.sh` takes the same options.
 
 ## Narrow
 
 ```text
-ORCH 10:00  ●poll ○quota
+ORCH 10:00  ●poll
 
 ─ WORK 2 ───────────────────────
 
@@ -36,18 +38,12 @@ review     8 👀✋ Revi… gate re
 ─ QUEUE 1 ──────────────────────
 
  • Review setup guide
-
-─ QUOTA 10:00 ──────────────────
-
- builder 35% ▼-8  ↻4d0h
- reviewer 41% =-2  ↻4d0h
- helper 20% ▼-9  ↻5d0h 5h24%
 ```
 
 ## Wide
 
 ```text
-ORCHESTRATOR  Tue 10:00:00  demo-state   ● poller  ○ quota loop
+ORCHESTRATOR  Tue 10:00:00  demo-state   ● poller
 
 ─ WORK 2 ───────────────────────────────────────────────────────────────────────
 
@@ -70,10 +66,13 @@ ORCHESTRATOR  Tue 10:00:00  demo-state   ● poller  ○ quota loop
 ─ QUEUE 1 ──────────────────────────────────────────────────────────────────────
 
  • Review setup guide
+```
 
-─ QUOTA 10:00 ──────────────────────────────────────────────────────────────────
+## Usage
 
- builder 35% ▼-8  ↻4d0h
- reviewer 41% =-2  ↻4d0h
- helper  20% ▼-9  ↻5d0h 5h24% ↻2h00
+```text
+USAGE  read 10:00
+ builder   35% ▼-8  ↻4d0h
+ reviewer  41% =-2  ↻4d0h
+ helper    20% ▼-9  ↻5d0h 5h 24% ↻2h00
 ```

@@ -13,10 +13,10 @@ Usage: orch.sh up [provider] [repo-dir]
        orch.sh panes
        orch.sh cmd [provider] [repo-dir]
 Run from the project checkout, or set ORCH_REPO or pass repo-dir.
-`up` makes sure this project has one coordinator tab with its Board and Watch panes, and goes to it.
+`up` makes sure this project has one coordinator tab with its Board, Usage and Watch panes, and goes to it.
 Run it as often as you like: it opens, starts or stops only what is missing or left over. It keeps a running
 coordinator's conversation. The tab is in the Rex session "orchestrator" (ORCH_SESSION names another).
-`panes` opens whichever of the Board and Watch panes is missing beside the coordinator. Run it in
+`panes` opens whichever of the Board, Usage and Watch panes is missing beside the coordinator. Run it in
 the coordinator's pane. `board` replaces the Board pane in this window. ORCH_RESUME=<session-id> makes `cmd claude`
 resume that conversation (restart_self.sh uses it).
 EOF
@@ -102,6 +102,14 @@ add_board() {
   else add_pane "$1" "$3" Board board right 25; fi
 }
 
+# add_usage SESSION BOARD: open the usage pane under the board. The other two get their place from each other, so
+# close it with close_usage before opening one of them.
+add_usage() { add_pane "$1" "$2" Usage usage below 17; }
+close_usage() {
+  local block
+  for block in $(labelled "$1" "$2" Usage); do rex block close "$block" >/dev/null 2>&1 || true; done
+}
+
 # front SESSION BLOCK: the pane's foreground program, without folder, extension or login dash.
 front() {
   local name
@@ -174,22 +182,36 @@ revive() {
   rex send --submit -s "$1" -b "$2" "$cmd"
 }
 
-# ensure_panes SESSION WINDOW BLOCK: open the Board and Watch panes that are missing.
+# running_pane SESSION WINDOW LABEL SCRIPT: set $pane to our open pane with that label, or to nothing. One that
+# Rex restored as a shell gets its command back.
+running_pane() {
+  local block
+  pane=
+  for block in $(labelled "$1" "$2" "$3"); do
+    case "$(front "$1" "$block")" in
+      "") continue ;;
+      -*|fish|zsh|pwsh|powershell) revive "$1" "$block" "$4"; echo "restarted $3" ;;
+    esac
+    pane=$block; return
+  done
+}
+
+# ensure_panes SESSION WINDOW BLOCK: open the Board, Usage and Watch panes that are missing.
 ensure_panes() {
-  local board block pane
+  local board pane
   # Two callers at once (the watcher and a briefing) must not both open a pane. The Board and the Watch
   # pane try again in a minute; anyone else waits.
   take_lock .panes.lock "${ORCH_PANES_WAIT:-20}" || return 0
-  board=
-  for block in $(labelled "$1" "$2" Board); do
-    case "$(front "$1" "$block")" in
-      "") continue ;;
-      -*|fish|zsh|pwsh|powershell) revive "$1" "$block" board; echo "restarted Board" ;;
-    esac
-    board=$block; break
-  done
-  if [ -z "$board" ]; then board=$(add_board "$1" "$2" "$3"); echo "opened Board"; fi
-  [ "${ORCH_PANES_ONLY:-}" != Board ] || return 0
+  running_pane "$1" "$2" Board board; board=$pane
+  if [ -z "$board" ]; then close_usage "$1" "$2"; board=$(add_board "$1" "$2" "$3"); echo "opened Board"; fi
+  [ "${ORCH_PANES_ONLY:-}" = Board ] || ensure_watch "$1" "$2" "$board"
+  running_pane "$1" "$2" Usage usage
+  if [ -z "$pane" ]; then add_usage "$1" "$board" >/dev/null; echo "opened Usage"; fi
+}
+
+# ensure_watch SESSION WINDOW BOARD: open the Watch pane when no watcher runs.
+ensure_watch() {
+  local block pane
   # The watcher's heartbeat counts, wherever its pane is: a second watcher would report twice.
   case "$("$ORCH_PYTHON" "$HERE/inbox.py" "$STATE_DIR" --status)" in up*)
     pane=$(jq -r '.pane // empty' "$STATE_DIR/.watcher.json" 2>/dev/null || true)
@@ -202,7 +224,8 @@ ensure_panes() {
       *) rex block close "$block" >/dev/null 2>&1 || true ;;   # our own pane, with no heartbeat for a minute
     esac
   done
-  add_pane "$1" "$board" Watch watcher below 25 >/dev/null
+  close_usage "$1" "$2"
+  add_pane "$1" "$3" Watch watcher below 25 >/dev/null
   echo "opened Watch"
 }
 
@@ -284,7 +307,10 @@ case "$1" in
     for block in $(labelled "$session" "$window" Board); do
       [ "$block" = "$REX_BLOCK" ] || rex block close "$block" >/dev/null
     done
-    add_board "$session" "$window" "$REX_BLOCK"
+    close_usage "$session" "$window"
+    board=$(add_board "$session" "$window" "$REX_BLOCK")
+    add_usage "$session" "$board" >/dev/null
+    printf '%s\n' "$board"
     ;;
   panes)
     : "${REX_BLOCK:?run inside the coordinator Rex pane}"

@@ -167,7 +167,7 @@ def coordinator(state):
 
 def ensure_panes(state, only=""):
     """Reopen missing panes beside the coordinator. The watcher does this for the board and the
-    board for the watcher, so either one brings the other back."""
+    board for the watcher, so either one brings the other back. Both bring back the usage pane."""
     pane = coordinator(state)
     if not pane:
         return

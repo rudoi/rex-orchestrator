@@ -15,7 +15,7 @@
 | `tabs.sh`, `watch_filter.py`, `wait_event.sh`, `stop.py` | Track worker turns and surface typed stops. |
 | `state.py`, `ledger.sh` | Maintain local state and record routing events. |
 | `route.sh`, `route_replay.py` | Recommend a stage route or replay earlier choices. |
-| `quota_snapshot.py`, `quota_loop.sh`, `codex_tokens.py` | Read provider usage or summarize explicitly selected session logs. |
+| `usage.sh`, `quota_snapshot.py`, `codex_tokens.py` | Show provider usage in the Usage pane, read it once, or summarize explicitly selected session logs. |
 | `quality.py`, `daily_report.py` | Summarize review findings and activity. |
 | `host.py`, `remote.sh`, `probe.ps1` | Per-machine budgets and screens, and probes of a remote machine's worktrees through Rex. |
 | `focuser.sh` | Optional screen focus helper on macOS and Windows (`focuser.ps1`). |
