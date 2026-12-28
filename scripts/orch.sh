@@ -72,20 +72,32 @@ pane_style() {
   case "$shell" in pwsh*|powershell*) echo ps ;; *) echo sh ;; esac
 }
 
-# add_pane SESSION BLOCK LABEL SCRIPT DIRECTION RATIO: open one of the kit's panes beside BLOCK.
+# add_pane SESSION BLOCK LABEL SCRIPT DIRECTION RATIO: open one of the kit's panes beside BLOCK and print its ID.
 add_pane() {
-  local conf=()
+  local conf=() new
   if [ -n "$ORCH_WINDOWS" ]; then
     # Rex starts the command natively on Windows, where neither env nor a .sh file runs.
     [ -z "${ORCH_CONFIG:-}" ] || conf=(--env "ORCH_CONFIG=$ORCH_CONFIG")
-    rex split -s "$1" -b "$2" --split="$5" --ratio "$6" --label "$3" --focus=false --json \
+    new=$(rex split -s "$1" -b "$2" --split="$5" --ratio "$6" --label "$3" --focus=false --json \
       --env "ORCH_REPO=$repo" --env "ORCH_STATE=$STATE_DIR" ${conf[@]+"${conf[@]}"} \
-      -- "$(cygpath -w "$ORCH_PYTHON")" "$HERE/$4.py" "$STATE_DIR" | jq -r '.block_ids[0]'
+      -- "$(cygpath -w "$ORCH_PYTHON")" "$HERE/$4.py" "$STATE_DIR" | jq -r '.block_ids[0]')
   else
     [ -z "${ORCH_CONFIG:-}" ] || conf=("ORCH_CONFIG=$ORCH_CONFIG")
-    rex split -s "$1" -b "$2" --split="$5" --ratio "$6" --label "$3" --focus=false --json \
-      -- env ORCH_REPO="$repo" ORCH_STATE="$STATE_DIR" ${conf[@]+"${conf[@]}"} "$HERE/$4.sh" "$STATE_DIR" | jq -r '.block_ids[0]'
+    new=$(rex split -s "$1" -b "$2" --split="$5" --ratio "$6" --label "$3" --focus=false --json \
+      -- env ORCH_REPO="$repo" ORCH_STATE="$STATE_DIR" ${conf[@]+"${conf[@]}"} "$HERE/$4.sh" "$STATE_DIR" | jq -r '.block_ids[0]')
   fi
+  size_pane "$1" "$2" "$new" "$5" "$6"
+  echo "$new"
+}
+
+# size_pane SESSION BLOCK NEW DIRECTION RATIO: in the tab on screen, Rex gives a new pane an even share whatever
+# --ratio says. A size set afterwards stays.
+size_pane() {
+  rex api call session.resize_pane "$(jq -n --arg s "$1" --arg b "$2" --arg n "$3" --arg d "$4" --argjson r "$5" '
+    ($d == "above" or $d == "left") as $first
+    | {session_id: $s, direction: (if $d == "above" or $d == "below" then "vertical" else "horizontal" end),
+       before_block_id: (if $first then $n else $b end), after_block_id: (if $first then $b else $n end),
+       ratio: ((if $first then $r else 100 - $r end) / 100)}')" >/dev/null 2>&1 || true
 }
 
 # labelled SESSION WINDOW LABEL: the panes with that label in the window.
